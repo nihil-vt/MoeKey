@@ -207,6 +207,55 @@ If you have an old settings file, move its tags into `booru.searches`, add
 | `exclude_hashtags` | no | common metadata tags | Tag names excluded from hashtags and `{tags}`. |
 | `alt_text_template` | no | empty | Optional drive-file alt text template using the same placeholders. |
 
+#### Captions, hashtags, and alt text
+
+Every post (including video/media posts) uses `posting.caption_template`. The
+default is:
+
+```yaml
+caption_template: |-
+  Sauce: {source}
+  {hashtags}
+```
+
+Available placeholders:
+
+| Placeholder | Meaning |
+| --- | --- |
+| `{source}` | Cleaned post source URL; empty if the post has none. |
+| `{hashtags}` | Generated space-separated hashtags such as `#tag1 #tag2`. |
+| `{tags}` | Filtered post tags as a comma-separated list without `#`. |
+| `{rating}` | `general`, `sensitive`, `questionable`, or `explicit`. |
+| `{id}` | Provider post ID. |
+
+Behavior:
+
+- Hashtags come from the post's tags as `#tag`. Tags listed in
+  `exclude_hashtags` are removed, and only valid hashtag tokens (letters,
+  digits, underscores, including Unicode) are included; tags with punctuation
+  such as parentheses or colons are skipped.
+- `{hashtags}` is capped at `max_hashtags` entries. Set `max_hashtags: 0` to
+  disable hashtags.
+- If a placeholder resolves to empty, any line containing it is omitted. With
+  the default template, posts without a source or usable tags won't leave empty
+  `Sauce:` or hashtag lines.
+- `alt_text_template` supports the same placeholders and sets the Misskey
+  drive-file alt text/description. Leave it empty to disable alt text.
+
+Examples:
+
+```yaml
+# Full tag list and source, with no hashtags
+posting:
+  caption_template: |-
+    {tags}
+    Source: {source}
+  max_hashtags: 0
+
+# Alt text like "tag1, tag2 (general)"
+  alt_text_template: "{tags} ({rating})"
+```
+
 ### `schedule`
 
 | Setting | Required | Default | Meaning |
