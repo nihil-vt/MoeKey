@@ -8,6 +8,10 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - `--version` CLI flag and package version.
+- Posting reliability: retry the next candidate when a candidate's media
+  fails, clean up newly uploaded drive files when note creation fails, and
+  configurable caption/alt-text character limits.
+- Optional `state.max_file_ids` pruning plus state backup/restore instructions.
 - Non-posting provider smoke-check script: `scripts/check_providers.py`.
 - CI Docker job that validates Compose config, builds the image, and runs
   container `--check`/`--healthcheck` smoke tests.

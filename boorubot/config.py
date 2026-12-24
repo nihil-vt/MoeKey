@@ -59,6 +59,8 @@ DEFAULT_CONTENT_WARNINGS = {
 }
 DEFAULT_CAPTION_TEMPLATE = "Sauce: {source}\n{hashtags}"
 DEFAULT_ALT_TEXT_TEMPLATE = ""
+DEFAULT_MAX_CAPTION_CHARS = 3000
+DEFAULT_MAX_ALT_TEXT_CHARS = 1500
 DEFAULT_MAX_HASHTAGS = 10
 DEFAULT_EXCLUDE_HASHTAGS = [
     "highres",
@@ -131,6 +133,7 @@ def load_config(path=None):
     misskey = section("misskey")
     booru = section("booru")
     media = section("media")
+    state_cfg = section("state")
     schedule = section("schedule")
     posting = section("posting")
 
@@ -199,12 +202,16 @@ def load_config(path=None):
     media.setdefault("jpeg_quality", DEFAULT_JPEG_QUALITY)
     media.setdefault("max_download_mb", DEFAULT_MAX_DOWNLOAD_MB)
 
+    state_cfg.setdefault("max_file_ids", 0)
+
     schedule.setdefault("interval_hours", 1)
     schedule.setdefault("repost_when_empty", True)
 
     posting.setdefault("visibility", DEFAULT_VISIBILITY)
     posting.setdefault("caption_template", DEFAULT_CAPTION_TEMPLATE)
     posting.setdefault("alt_text_template", DEFAULT_ALT_TEXT_TEMPLATE)
+    posting.setdefault("max_caption_chars", DEFAULT_MAX_CAPTION_CHARS)
+    posting.setdefault("max_alt_text_chars", DEFAULT_MAX_ALT_TEXT_CHARS)
     posting.setdefault("max_hashtags", DEFAULT_MAX_HASHTAGS)
     posting.setdefault("exclude_hashtags", list(DEFAULT_EXCLUDE_HASHTAGS))
     content_warning = posting.setdefault("content_warning", {})
@@ -430,6 +437,18 @@ def validate_config(cfg):
             "media.max_download_mb must be greater than or equal to media.max_file_mb"
         )
 
+    state_cfg = cfg.setdefault("state", {})
+    if not isinstance(state_cfg, dict):
+        raise ConfigError("'state' must be a mapping")
+    max_file_ids = state_cfg.get("max_file_ids", 0)
+    if (
+        isinstance(max_file_ids, bool)
+        or not isinstance(max_file_ids, int)
+        or max_file_ids < 0
+    ):
+        raise ConfigError("state.max_file_ids must be an integer of 0 or more")
+    state_cfg["max_file_ids"] = max_file_ids
+
     try:
         interval = float(cfg["schedule"]["interval_hours"])
     except (TypeError, ValueError) as e:
@@ -469,6 +488,14 @@ def validate_config(cfg):
     _validate_template(
         "alt_text_template",
         posting.get("alt_text_template", DEFAULT_ALT_TEXT_TEMPLATE),
+    )
+    posting["max_caption_chars"] = _validate_positive_int(
+        posting.get("max_caption_chars", DEFAULT_MAX_CAPTION_CHARS),
+        "posting.max_caption_chars",
+    )
+    posting["max_alt_text_chars"] = _validate_positive_int(
+        posting.get("max_alt_text_chars", DEFAULT_MAX_ALT_TEXT_CHARS),
+        "posting.max_alt_text_chars",
     )
 
     max_hashtags = posting.get("max_hashtags", DEFAULT_MAX_HASHTAGS)

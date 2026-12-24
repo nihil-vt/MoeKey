@@ -17,6 +17,8 @@ from boorubot.config import (
     DEFAULT_CONTENT_WARNINGS,
     DEFAULT_EXCLUDE_HASHTAGS,
     DEFAULT_JPEG_QUALITY,
+    DEFAULT_MAX_ALT_TEXT_CHARS,
+    DEFAULT_MAX_CAPTION_CHARS,
     DEFAULT_MAX_DIMENSION,
     DEFAULT_MAX_DOWNLOAD_MB,
     DEFAULT_MAX_FILE_MB,
@@ -51,6 +53,7 @@ from boorubot.posting import (
     _single_line,
     build_alt_text,
     build_caption,
+    delete_drive_file,
     download_image,
     post_to_misskey,
     upload_to_misskey,
@@ -85,6 +88,8 @@ __all__ = [
     "DEFAULT_CONTENT_WARNINGS",
     "DEFAULT_EXCLUDE_HASHTAGS",
     "DEFAULT_JPEG_QUALITY",
+    "DEFAULT_MAX_ALT_TEXT_CHARS",
+    "DEFAULT_MAX_CAPTION_CHARS",
     "DEFAULT_MAX_DIMENSION",
     "DEFAULT_MAX_DOWNLOAD_MB",
     "DEFAULT_MAX_FILE_MB",
@@ -122,6 +127,7 @@ __all__ = [
     "build_alt_text",
     "build_caption",
     "choose_search",
+    "delete_drive_file",
     "download_image",
     "fetch_posts",
     "http_json_get",
@@ -149,8 +155,8 @@ def load_state():
     return _load_state(STATE_PATH)
 
 
-def save_state(posted_ids, file_ids):
-    return _save_state(posted_ids, file_ids, STATE_PATH)
+def save_state(posted_ids, file_ids, max_file_ids=0):
+    return _save_state(posted_ids, file_ids, STATE_PATH, max_file_ids=max_file_ids)
 
 
 def post_image(cfg, post, stored_file_id=None):
@@ -176,6 +182,7 @@ def post_image(cfg, post, stored_file_id=None):
     )
 
     file_id = stored_file_id
+    newly_uploaded = False
 
     if file_id is None:
         tmp_path, original_name = download_image(
@@ -191,12 +198,26 @@ def post_image(cfg, post, stored_file_id=None):
                 token,
                 comment=alt_text,
             )
+            newly_uploaded = True
             log.info("Uploaded as file: %s", file_id)
         finally:
             if Path(tmp_path).exists():
                 os.unlink(tmp_path)
     else:
         log.info("Using drive file %s (already uploaded)", file_id)
+
+    def cleanup_new_upload():
+        if not newly_uploaded:
+            return
+        try:
+            delete_drive_file(file_id, instance_url, token)
+            log.warning("Deleted orphaned drive file %s", file_id)
+        except Exception as cleanup_error:
+            log.warning(
+                "Could not delete orphaned drive file %s: %s",
+                file_id,
+                cleanup_error,
+            )
 
     try:
         result = post_to_misskey(
@@ -210,9 +231,13 @@ def post_image(cfg, post, stored_file_id=None):
     except MisskeyAPIError as e:
         stale = stored_file_id is not None and e.status_code == 400
         if not stale:
+            cleanup_new_upload()
             raise
         log.warning("Drive file %s is stale (%s), re-uploading", stored_file_id, e)
         return post_image(cfg, post)
+    except Exception:
+        cleanup_new_upload()
+        raise
 
     note_id = result.get("createdNote", {}).get("id", "unknown")
     log.info("Posted! Note ID: %s", note_id)
@@ -362,6 +387,20 @@ def _post_key(post):
     return f"{post.get('provider', 'gelbooru')}:{post.get('id')}"
 
 
+def _is_skippable_post_error(error):
+    if isinstance(error, (MediaError, ValueError)):
+        return True
+    if isinstance(error, MisskeyAPIError):
+        return error.status_code in (400, 413)
+    if isinstance(error, requests.exceptions.HTTPError):
+        return error.response is not None and 400 <= error.response.status_code < 500
+    return False
+
+
+def _max_file_ids(cfg):
+    return cfg.get("state", {}).get("max_file_ids", 0)
+
+
 def run_cycle(cfg, posted_ids, file_ids):
     posts = fetch_posts(cfg)
 
@@ -370,20 +409,33 @@ def run_cycle(cfg, posted_ids, file_ids):
         return False
 
     usable = [p for p in posts if p.get("id") is not None and p.get("file_url")]
-    chosen = next((p for p in usable if _post_key(p) not in posted_ids), None)
+    unposted = [p for p in usable if _post_key(p) not in posted_ids]
 
-    if chosen is not None:
-        post_id = _post_key(chosen)
-        log.info(
-            "Posting %s — rating: %s",
-            post_id,
-            chosen.get("rating", "general"),
-        )
-        note_id, file_id = post_image(cfg, chosen)
-        posted_ids.add(post_id)
-        file_ids[post_id] = file_id
-        save_state(posted_ids, file_ids)
-        return True
+    if unposted:
+        for chosen in unposted:
+            post_id = _post_key(chosen)
+            log.info(
+                "Posting %s — rating: %s",
+                post_id,
+                chosen.get("rating", "general"),
+            )
+            try:
+                note_id, file_id = post_image(cfg, chosen)
+            except Exception as e:
+                if not _is_skippable_post_error(e):
+                    raise
+                log.warning("Skipping %s after error: %s", post_id, e)
+                continue
+            posted_ids.add(post_id)
+            file_ids[post_id] = file_id
+            save_state(
+                posted_ids,
+                file_ids,
+                max_file_ids=_max_file_ids(cfg),
+            )
+            return True
+        log.warning("No postable candidates from this page; trying later")
+        return False
 
     if not cfg["schedule"].get("repost_when_empty", True):
         log.info("All fetched posts already posted, trying later")
@@ -400,7 +452,7 @@ def run_cycle(cfg, posted_ids, file_ids):
     stored = file_ids.get(old_id)
     note_id, file_id = post_image(cfg, old, stored_file_id=stored)
     file_ids[old_id] = file_id
-    save_state(posted_ids, file_ids)
+    save_state(posted_ids, file_ids, max_file_ids=_max_file_ids(cfg))
     return True
 
 

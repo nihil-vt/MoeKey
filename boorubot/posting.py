@@ -12,6 +12,8 @@ from .config import (
     DEFAULT_CAPTION_TEMPLATE,
     DEFAULT_EXCLUDE_HASHTAGS,
     DEFAULT_JPEG_QUALITY,
+    DEFAULT_MAX_ALT_TEXT_CHARS,
+    DEFAULT_MAX_CAPTION_CHARS,
     DEFAULT_MAX_DIMENSION,
     DEFAULT_MAX_DOWNLOAD_MB,
     DEFAULT_MAX_FILE_MB,
@@ -477,6 +479,24 @@ def post_to_misskey(
     return result
 
 
+def delete_drive_file(file_id, instance_url, token):
+    url = f"{instance_url.rstrip('/')}/api/drive/files/delete"
+    payload = {"i": token, "fileId": file_id}
+    resp = _retry_request(
+        "file deletion", lambda: requests.post(url, json=payload, timeout=30)
+    )
+    if resp.status_code >= 400:
+        _misskey_response_json(resp, "file deletion")
+        return
+    if resp.content:
+        try:
+            data = resp.json()
+        except ValueError:
+            return
+        if isinstance(data, dict) and data.get("error"):
+            _misskey_response_json(resp, "file deletion")
+
+
 def _single_line(value):
     if value is None:
         return ""
@@ -544,15 +564,34 @@ def _render_template(template, values):
     return "\n".join(lines)
 
 
+def _truncate_text(text, limit, label):
+    if len(text) <= limit:
+        return text
+    if limit <= 1:
+        return text[:limit]
+    truncated = text[: limit - 1].rstrip() + "…"
+    log.warning(
+        "%s exceeded %d characters (%d); truncated",
+        label,
+        limit,
+        len(text),
+    )
+    return truncated
+
+
 def build_caption(post, posting_cfg=None):
     posting_cfg = posting_cfg or {}
     values = _template_values(post, posting_cfg)
     template = posting_cfg.get("caption_template", DEFAULT_CAPTION_TEMPLATE)
-    return _render_template(template, values)
+    text = _render_template(template, values)
+    limit = posting_cfg.get("max_caption_chars", DEFAULT_MAX_CAPTION_CHARS)
+    return _truncate_text(text, int(limit), "Caption")
 
 
 def build_alt_text(post, posting_cfg=None):
     posting_cfg = posting_cfg or {}
     values = _template_values(post, posting_cfg)
     template = posting_cfg.get("alt_text_template", DEFAULT_ALT_TEXT_TEMPLATE)
-    return _render_template(template, values)
+    text = _render_template(template, values)
+    limit = posting_cfg.get("max_alt_text_chars", DEFAULT_MAX_ALT_TEXT_CHARS)
+    return _truncate_text(text, int(limit), "Alt text")

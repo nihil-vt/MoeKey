@@ -59,10 +59,19 @@ def load_state(path=None):
     return posted_ids, file_ids
 
 
-def save_state(posted_ids, file_ids, path=None):
+def prune_file_ids(file_ids, max_file_ids):
+    if not max_file_ids or len(file_ids) <= max_file_ids:
+        return dict(file_ids)
+    items = list(file_ids.items())
+    return dict(items[-max_file_ids:])
+
+
+def save_state(posted_ids, file_ids, path=None, max_file_ids=0):
     state_path = Path(path) if path is not None else STATE_PATH
     payload = {
         "posted_ids": sorted({str(v) for v in posted_ids if v is not None}),
-        "file_ids": {str(k): v for k, v in file_ids.items()},
+        "file_ids": {
+            str(k): v for k, v in prune_file_ids(file_ids, max_file_ids).items()
+        },
     }
     write_json_atomic(state_path, payload)

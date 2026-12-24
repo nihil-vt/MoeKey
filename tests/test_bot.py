@@ -68,6 +68,7 @@ def cfg(**overrides):
             "jpeg_quality": bot.DEFAULT_JPEG_QUALITY,
             "max_download_mb": bot.DEFAULT_MAX_DOWNLOAD_MB,
         },
+        "state": {"max_file_ids": 0},
         "misskey": {"instance_url": "https://example.test", "token": "t"},
         "schedule": {"interval_hours": 1, "repost_when_empty": True},
         "posting": {
@@ -953,6 +954,162 @@ def test_provider_check_script_reports_config_errors():
     )
     assert result.returncode == 1
     assert "misskey.token" in result.stderr
+
+
+def test_caption_and_alt_text_are_truncated():
+    post = {
+        "id": "1",
+        "rating": "general",
+        "source": "",
+        "tags": "alpha beta gamma delta",
+    }
+    posting = {
+        "caption_template": "{tags}",
+        "alt_text_template": "{tags}",
+        "max_caption_chars": 10,
+        "max_alt_text_chars": 8,
+        "exclude_hashtags": [],
+    }
+    caption = bot.build_caption(post, posting)
+    alt_text = bot.build_alt_text(post, posting)
+    assert len(caption) <= 10
+    assert caption.endswith("…")
+    assert len(alt_text) <= 8
+    assert alt_text.endswith("…")
+
+
+def test_validate_config_rejects_bad_posting_and_state_limits():
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(cfg(posting={"max_caption_chars": 0}))
+    assert "max_caption_chars" in str(exc.value)
+
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(cfg(posting={"max_alt_text_chars": -5}))
+    assert "max_alt_text_chars" in str(exc.value)
+
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(cfg(state={"max_file_ids": -1}))
+    assert "max_file_ids" in str(exc.value)
+
+
+def test_delete_drive_file_accepts_no_content(monkeypatch):
+    calls = []
+
+    def fake_post(url, json=None, **kwargs):
+        calls.append((url, json))
+        return FakeResponse(status=204, body=b"", headers={})
+
+    monkeypatch.setattr(bot.requests, "post", fake_post)
+    bot.delete_drive_file("fid", "https://example.test", "tok")
+    assert calls == [
+        (
+            "https://example.test/api/drive/files/delete",
+            {"i": "tok", "fileId": "fid"},
+        )
+    ]
+
+
+def test_post_image_cleans_up_new_upload_on_note_failure(monkeypatch):
+    deleted = []
+    monkeypatch.setattr(
+        bot, "download_image", lambda url, **k: ("/tmp/fake.jpg", "fake.jpg")
+    )
+    monkeypatch.setattr(bot, "upload_to_misskey", lambda *a, **k: "newfid")
+    monkeypatch.setattr(
+        bot,
+        "post_to_misskey",
+        lambda *a, **k: (_ for _ in ()).throw(
+            bot.MisskeyAPIError("note failed", status_code=500)
+        ),
+    )
+    monkeypatch.setattr(
+        bot, "delete_drive_file", lambda file_id, *a: deleted.append(file_id)
+    )
+    monkeypatch.setattr(bot.Path, "exists", lambda self: False)
+    with pytest.raises(bot.MisskeyAPIError):
+        bot.post_image(
+            cfg(),
+            {"id": "1", "file_url": "https://example.test/a.jpg", "rating": "general"},
+        )
+    assert deleted == ["newfid"]
+
+
+def test_post_image_does_not_delete_reused_file_on_note_failure(monkeypatch):
+    deleted = []
+    monkeypatch.setattr(
+        bot,
+        "post_to_misskey",
+        lambda *a, **k: (_ for _ in ()).throw(
+            bot.MisskeyAPIError("note failed", status_code=500)
+        ),
+    )
+    monkeypatch.setattr(
+        bot, "delete_drive_file", lambda file_id, *a: deleted.append(file_id)
+    )
+    with pytest.raises(bot.MisskeyAPIError):
+        bot.post_image(
+            cfg(),
+            {"id": "1", "file_url": "https://example.test/a.jpg", "rating": "general"},
+            stored_file_id="reusedfid",
+        )
+    assert deleted == []
+
+
+def test_run_cycle_skips_media_failure_and_posts_next(monkeypatch):
+    posts = [
+        {"provider": "gelbooru", "id": "1", "file_url": "a", "rating": "general"},
+        {"provider": "gelbooru", "id": "2", "file_url": "b", "rating": "general"},
+    ]
+    calls = []
+
+    def fake_post(cfg, post, stored_file_id=None):
+        calls.append(post["id"])
+        if post["id"] == "1":
+            raise bot.MediaError("bad image")
+        return "note", "fid2"
+
+    monkeypatch.setattr(bot, "fetch_posts", lambda cfg: posts)
+    monkeypatch.setattr(bot, "post_image", fake_post)
+    monkeypatch.setattr(bot, "save_state", lambda *a, **k: None)
+    posted_ids, file_ids = set(), {}
+    assert bot.run_cycle(cfg(), posted_ids, file_ids) is True
+    assert calls == ["1", "2"]
+    assert posted_ids == {"gelbooru:2"}
+    assert file_ids["gelbooru:2"] == "fid2"
+
+
+def test_run_cycle_aborts_on_misskey_auth_error(monkeypatch):
+    posts = [
+        {"provider": "gelbooru", "id": "1", "file_url": "a", "rating": "general"},
+        {"provider": "gelbooru", "id": "2", "file_url": "b", "rating": "general"},
+    ]
+    calls = []
+
+    def fake_post(cfg, post, stored_file_id=None):
+        calls.append(post["id"])
+        raise bot.MisskeyAPIError("unauthorized", status_code=401)
+
+    monkeypatch.setattr(bot, "fetch_posts", lambda cfg: posts)
+    monkeypatch.setattr(bot, "post_image", fake_post)
+    with pytest.raises(bot.MisskeyAPIError):
+        bot.run_cycle(cfg(), set(), {})
+    assert calls == ["1"]
+
+
+def test_save_state_prunes_old_file_ids(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot, "STATE_PATH", tmp_path / "state.json")
+    bot.save_state(
+        {"gelbooru:1", "gelbooru:2"},
+        {
+            "gelbooru:1": "a",
+            "gelbooru:2": "b",
+            "gelbooru:3": "c",
+        },
+        max_file_ids=2,
+    )
+    posted, files = bot.load_state()
+    assert posted == {"gelbooru:1", "gelbooru:2"}
+    assert files == {"gelbooru:2": "b", "gelbooru:3": "c"}
 
 
 def test_load_config_rejects_legacy_gelbooru_layout(tmp_path):

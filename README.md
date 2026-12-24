@@ -61,6 +61,16 @@ Back up the state while the container is running:
 docker compose exec misskey-booru-bot cat /data/state.json > state-backup.json
 ```
 
+Restore a backup (then restart the bot so it reloads state):
+
+```bash
+docker compose exec -T misskey-booru-bot sh -c 'cat > /data/state.json' < state-backup.json
+docker compose restart misskey-booru-bot
+```
+
+For RunPod, copy the backup file to `/runpod-volume/state.json` (or your
+configured `STATE_FILE` path) and restart the Pod.
+
 Reset state (warning: this deletes the history used to avoid reposting the same
 images):
 
@@ -204,6 +214,8 @@ If you have an old settings file, move its tags into `booru.searches`, add
 | `content_warning` | no | `questionable`/`explicit` = `NSFW` | Optional content warning text per rating (`sensitive`, `questionable`, `explicit`). Empty string disables the warning. |
 | `caption_template` | no | `Sauce: {source}\n{hashtags}` | Caption template with placeholders `{source}`, `{hashtags}`, `{tags}`, `{rating}`, `{id}`. Lines whose placeholder is empty are omitted. |
 | `max_hashtags` | no | `10` | Maximum hashtags generated for `{hashtags}`; `0` disables them. |
+| `max_caption_chars` | no | `3000` | Maximum caption length in characters; longer captions are truncated with an ellipsis. Must be a positive integer. |
+| `max_alt_text_chars` | no | `1500` | Maximum drive-file alt text length in characters; longer text is truncated. Must be a positive integer. |
 | `exclude_hashtags` | no | common metadata tags | Tag names excluded from hashtags and `{tags}`. |
 | `alt_text_template` | no | empty | Optional drive-file alt text template using the same placeholders. |
 
@@ -256,6 +268,12 @@ posting:
   alt_text_template: "{tags} ({rating})"
 ```
 
+### `state`
+
+| Setting | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `max_file_ids` | no | `0` | Maximum number of cached Misskey drive file IDs to keep. `0` means unlimited. When exceeded, the oldest cached drive IDs are dropped; posted IDs are always kept to prevent duplicate posts. |
+
 ### `schedule`
 
 | Setting | Required | Default | Meaning |
@@ -302,8 +320,16 @@ Container defaults are `/config/settings.yml` and `/data/state.json`. Set
 - Persists posted IDs and drive file IDs atomically in `state.json`, keyed by
   `provider:id`. Legacy numeric Gelbooru state entries are migrated to
   `gelbooru:<id>` automatically.
+- Tries the next unposted candidate in the same cycle when a candidate's media
+  is rejected or fails to decode; instance/auth/network errors still abort the
+  cycle.
+- Cleans up a newly uploaded Misskey drive file if note creation fails, so
+  failed posts don't leave orphaned uploads. Reused drive files are never
+  deleted.
 - Reuses previously uploaded drive files when reposting, and re-uploads
   automatically if a stored drive file is stale.
+- Truncates captions and alt text to configured character limits before
+  posting.
 - Resizes and recompresses Pillow-supported images before upload to fit
   `media.max_dimension` and `media.max_file_mb`: static images become JPEG,
   transparency-preserving images use WebP/PNG, and animated GIF/WebP files are

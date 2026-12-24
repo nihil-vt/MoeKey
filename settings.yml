@@ -111,6 +111,11 @@ posting:
   caption_template: |-
     Sauce: {source}
     {hashtags}
+  # Maximum caption length in characters. Longer captions are safely truncated
+  # with an ellipsis so note creation does not fail on long tag lists/sources.
+  max_caption_chars: 3000
+  # Maximum drive-file alt text length in characters; longer text is truncated.
+  max_alt_text_chars: 1500
   # Maximum number of hashtags generated for {hashtags}. Hashtags come from the
   # post's tags as #tag. Only valid hashtag tokens (letters, digits, underscores,
   # including Unicode) are used; tags with punctuation such as parentheses,
@@ -134,6 +139,14 @@ posting:
   # same placeholders as caption_template. An empty string disables alt text.
   # Example: "{tags} ({rating})"
   alt_text_template: ""
+
+# --- State storage ---
+state:
+  # Maximum number of cached Misskey drive file IDs to keep (0 = unlimited).
+  # When exceeded, the oldest cached drive IDs are dropped; they are only used
+  # to repost existing drive files. Posted IDs are always kept so the same post
+  # is never uploaded again.
+  max_file_ids: 0
 
 # --- Posting schedule ---
 schedule:
