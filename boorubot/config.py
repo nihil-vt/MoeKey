@@ -50,6 +50,17 @@ DEFAULT_MAX_DIMENSION = 1920
 DEFAULT_MAX_FILE_MB = 8
 DEFAULT_JPEG_QUALITY = 85
 DEFAULT_MAX_DOWNLOAD_MB = 200
+DEFAULT_DOWNLOAD_TIMEOUT_SECONDS = 60
+DEFAULT_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/124.0.0.0 Safari/537.36"
+)
+DEFAULT_PROVIDER_REFERERS = {
+    "gelbooru": "https://gelbooru.com/",
+    "danbooru": "https://danbooru.donmai.us/",
+    "safebooru": "https://safebooru.org/",
+}
 VALID_VISIBILITY = {"public", "home", "followers"}
 DEFAULT_VISIBILITY = "public"
 DEFAULT_CONTENT_WARNINGS = {
@@ -201,6 +212,18 @@ def load_config(path=None):
     media.setdefault("max_file_mb", DEFAULT_MAX_FILE_MB)
     media.setdefault("jpeg_quality", DEFAULT_JPEG_QUALITY)
     media.setdefault("max_download_mb", DEFAULT_MAX_DOWNLOAD_MB)
+    media.setdefault("download_timeout_seconds", DEFAULT_DOWNLOAD_TIMEOUT_SECONDS)
+    media.setdefault("user_agent", DEFAULT_USER_AGENT)
+    media_providers = media.setdefault("providers", {})
+    if not isinstance(media_providers, dict):
+        raise ConfigError(f"{settings_path}: media.providers must be a mapping")
+    for provider_name, referer in DEFAULT_PROVIDER_REFERERS.items():
+        provider_cfg = media_providers.setdefault(provider_name, {})
+        if not isinstance(provider_cfg, dict):
+            raise ConfigError(
+                f"{settings_path}: media.providers.{provider_name} must be a mapping"
+            )
+        provider_cfg.setdefault("referer", referer)
 
     state_cfg.setdefault("max_file_ids", 0)
 
@@ -288,6 +311,18 @@ def _validate_positive_number(value, field_name):
         raise ConfigError(f"{field_name} must be a number") from e
     if number <= 0:
         raise ConfigError(f"{field_name} must be greater than 0")
+    return number
+
+
+def _validate_nonnegative_number(value, field_name):
+    if isinstance(value, bool):
+        raise ConfigError(f"{field_name} must be a number")
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as e:
+        raise ConfigError(f"{field_name} must be a number") from e
+    if number < 0:
+        raise ConfigError(f"{field_name} must be 0 or greater")
     return number
 
 
@@ -396,6 +431,10 @@ def validate_config(cfg):
         weight = _validate_positive_number(
             search.get("weight", 1), f"booru.searches[{name}].weight"
         )
+        min_interval = _validate_nonnegative_number(
+            search.get("min_interval_hours", 0),
+            f"booru.searches[{name}].min_interval_hours",
+        )
         normalized = dict(search)
         normalized.update(
             {
@@ -404,6 +443,7 @@ def validate_config(cfg):
                 "exclude_tags": exclude_tags,
                 "rating": rating,
                 "weight": weight,
+                "min_interval_hours": min_interval,
             }
         )
         normalized_searches.append(normalized)
@@ -436,6 +476,31 @@ def validate_config(cfg):
         raise ConfigError(
             "media.max_download_mb must be greater than or equal to media.max_file_mb"
         )
+    media["download_timeout_seconds"] = _validate_positive_number(
+        media.get("download_timeout_seconds", DEFAULT_DOWNLOAD_TIMEOUT_SECONDS),
+        "media.download_timeout_seconds",
+    )
+    user_agent = media.get("user_agent", DEFAULT_USER_AGENT)
+    if not isinstance(user_agent, str) or not user_agent.strip():
+        raise ConfigError("media.user_agent must be non-empty text")
+    media["user_agent"] = user_agent.strip()
+    media_providers = media.setdefault("providers", {})
+    if not isinstance(media_providers, dict):
+        raise ConfigError("media.providers must be a mapping")
+    unknown_media_providers = set(media_providers) - PROVIDERS
+    if unknown_media_providers:
+        raise ConfigError(
+            "media.providers has unknown provider(s): "
+            + ", ".join(sorted(unknown_media_providers))
+        )
+    for provider_name in PROVIDERS:
+        provider_cfg = media_providers.setdefault(provider_name, {})
+        if not isinstance(provider_cfg, dict):
+            raise ConfigError(f"media.providers.{provider_name} must be a mapping")
+        referer = provider_cfg.get("referer", DEFAULT_PROVIDER_REFERERS[provider_name])
+        if not isinstance(referer, str):
+            raise ConfigError(f"media.providers.{provider_name}.referer must be text")
+        provider_cfg["referer"] = referer.strip()
 
     state_cfg = cfg.setdefault("state", {})
     if not isinstance(state_cfg, dict):

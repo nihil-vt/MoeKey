@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import random
@@ -15,6 +16,7 @@ from boorubot.config import (
     DEFAULT_ALT_TEXT_TEMPLATE,
     DEFAULT_CAPTION_TEMPLATE,
     DEFAULT_CONTENT_WARNINGS,
+    DEFAULT_DOWNLOAD_TIMEOUT_SECONDS,
     DEFAULT_EXCLUDE_HASHTAGS,
     DEFAULT_JPEG_QUALITY,
     DEFAULT_MAX_ALT_TEXT_CHARS,
@@ -23,6 +25,8 @@ from boorubot.config import (
     DEFAULT_MAX_DOWNLOAD_MB,
     DEFAULT_MAX_FILE_MB,
     DEFAULT_MAX_HASHTAGS,
+    DEFAULT_PROVIDER_REFERERS,
+    DEFAULT_USER_AGENT,
     DEFAULT_VISIBILITY,
     EXAMPLE_INSTANCE_URL,
     HASHTAG_RE,
@@ -45,10 +49,12 @@ from boorubot.posting import (
     JPEG_QUALITY,
     MAX_IMAGE_DIMENSION,
     MIME_TYPES,
+    DuplicateMediaError,
     MediaError,
     MediaTooLargeError,
     MisskeyAPIError,
     _process_image,
+    _process_video,
     _retry_request,
     _single_line,
     build_alt_text,
@@ -86,6 +92,7 @@ __all__ = [
     "DEFAULT_ALT_TEXT_TEMPLATE",
     "DEFAULT_CAPTION_TEMPLATE",
     "DEFAULT_CONTENT_WARNINGS",
+    "DEFAULT_DOWNLOAD_TIMEOUT_SECONDS",
     "DEFAULT_EXCLUDE_HASHTAGS",
     "DEFAULT_JPEG_QUALITY",
     "DEFAULT_MAX_ALT_TEXT_CHARS",
@@ -94,6 +101,8 @@ __all__ = [
     "DEFAULT_MAX_DOWNLOAD_MB",
     "DEFAULT_MAX_FILE_MB",
     "DEFAULT_MAX_HASHTAGS",
+    "DEFAULT_PROVIDER_REFERERS",
+    "DEFAULT_USER_AGENT",
     "DEFAULT_VISIBILITY",
     "EXAMPLE_INSTANCE_URL",
     "HASHTAG_RE",
@@ -114,6 +123,7 @@ __all__ = [
     "VALID_VISIBILITY",
     "ConfigError",
     "DanbooruProvider",
+    "DuplicateMediaError",
     "GelbooruAPIError",
     "GelbooruProvider",
     "MediaError",
@@ -122,6 +132,7 @@ __all__ = [
     "RedactingFormatter",
     "SafebooruProvider",
     "_process_image",
+    "_process_video",
     "_retry_request",
     "_single_line",
     "build_alt_text",
@@ -155,11 +166,32 @@ def load_state():
     return _load_state(STATE_PATH)
 
 
-def save_state(posted_ids, file_ids, max_file_ids=0):
-    return _save_state(posted_ids, file_ids, STATE_PATH, max_file_ids=max_file_ids)
+def save_state(
+    posted_ids,
+    file_ids,
+    search_last_posted=None,
+    seen_hashes=None,
+    max_file_ids=0,
+):
+    return _save_state(
+        posted_ids,
+        file_ids,
+        STATE_PATH,
+        max_file_ids=max_file_ids,
+        search_last_posted=search_last_posted,
+        seen_hashes=seen_hashes,
+    )
 
 
-def post_image(cfg, post, stored_file_id=None):
+def _sha256_file(path):
+    hasher = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def post_image(cfg, post, stored_file_id=None, seen_hashes=None):
     """Post an image, reusing an existing drive file when possible.
 
     Returns (note_id, file_id). When stored_file_id is given the drive file
@@ -183,12 +215,21 @@ def post_image(cfg, post, stored_file_id=None):
 
     file_id = stored_file_id
     newly_uploaded = False
+    digest = None
+    provider = post.get("provider", "gelbooru")
 
     if file_id is None:
         tmp_path, original_name = download_image(
-            post["file_url"], media_cfg=cfg.get("media", {})
+            post["file_url"],
+            media_cfg=cfg.get("media", {}),
+            provider=provider,
         )
         try:
+            digest = _sha256_file(tmp_path)
+            if seen_hashes is not None and digest in seen_hashes:
+                raise DuplicateMediaError(
+                    f"media matches already posted {seen_hashes[digest]}"
+                )
             log.info("Uploading to Misskey with filename: %s", original_name)
             file_id = upload_to_misskey(
                 tmp_path,
@@ -239,6 +280,8 @@ def post_image(cfg, post, stored_file_id=None):
         cleanup_new_upload()
         raise
 
+    if seen_hashes is not None and digest:
+        seen_hashes[digest] = _post_key(post)
     note_id = result.get("createdNote", {}).get("id", "unknown")
     log.info("Posted! Note ID: %s", note_id)
     return note_id, file_id
@@ -401,8 +444,18 @@ def _max_file_ids(cfg):
     return cfg.get("state", {}).get("max_file_ids", 0)
 
 
-def run_cycle(cfg, posted_ids, file_ids):
-    posts = fetch_posts(cfg)
+def run_cycle(
+    cfg,
+    posted_ids,
+    file_ids,
+    search_last_posted=None,
+    seen_hashes=None,
+):
+    if search_last_posted is None:
+        search_last_posted = {}
+    if seen_hashes is None:
+        seen_hashes = {}
+    posts = fetch_posts(cfg, last_posted=search_last_posted)
 
     if not posts:
         log.warning("No matching posts found")
@@ -420,7 +473,7 @@ def run_cycle(cfg, posted_ids, file_ids):
                 chosen.get("rating", "general"),
             )
             try:
-                note_id, file_id = post_image(cfg, chosen)
+                note_id, file_id = post_image(cfg, chosen, seen_hashes=seen_hashes)
             except Exception as e:
                 if not _is_skippable_post_error(e):
                     raise
@@ -428,9 +481,14 @@ def run_cycle(cfg, posted_ids, file_ids):
                 continue
             posted_ids.add(post_id)
             file_ids[post_id] = file_id
+            search_name = chosen.get("search")
+            if search_name:
+                search_last_posted[search_name] = time.time()
             save_state(
                 posted_ids,
                 file_ids,
+                search_last_posted=search_last_posted,
+                seen_hashes=seen_hashes,
                 max_file_ids=_max_file_ids(cfg),
             )
             return True
@@ -450,9 +508,20 @@ def run_cycle(cfg, posted_ids, file_ids):
     old_id = _post_key(old)
     log.info("All fetched posts already posted, reposting %s from drive", old_id)
     stored = file_ids.get(old_id)
-    note_id, file_id = post_image(cfg, old, stored_file_id=stored)
+    note_id, file_id = post_image(
+        cfg, old, stored_file_id=stored, seen_hashes=seen_hashes
+    )
     file_ids[old_id] = file_id
-    save_state(posted_ids, file_ids, max_file_ids=_max_file_ids(cfg))
+    search_name = old.get("search")
+    if search_name:
+        search_last_posted[search_name] = time.time()
+    save_state(
+        posted_ids,
+        file_ids,
+        search_last_posted=search_last_posted,
+        seen_hashes=seen_hashes,
+        max_file_ids=_max_file_ids(cfg),
+    )
     return True
 
 
@@ -492,7 +561,7 @@ def main():
             return 1
         return 0 if chosen is not None else 1
 
-    posted_ids, file_ids = load_state()
+    posted_ids, file_ids, search_last_posted, seen_hashes = load_state()
     interval = float(cfg["schedule"]["interval_hours"]) * 3600
     log.info("Already posted: %d images", len(posted_ids))
 
@@ -506,7 +575,13 @@ def main():
         posted = False
         cycle_error = ""
         try:
-            posted = run_cycle(cfg, posted_ids, file_ids)
+            posted = run_cycle(
+                cfg,
+                posted_ids,
+                file_ids,
+                search_last_posted,
+                seen_hashes,
+            )
         except GelbooruAPIError as e:
             cycle_error = str(e)
             log.warning("Booru API error: %s", e)

@@ -28,7 +28,7 @@ def write_json_atomic(path, payload):
 def load_state(path=None):
     state_path = Path(path) if path is not None else STATE_PATH
     if not state_path.exists():
-        return set(), {}
+        return set(), {}, {}, {}
 
     try:
         with open(state_path) as f:
@@ -43,7 +43,7 @@ def load_state(path=None):
             log.warning("Moved unreadable state to %s", backup)
         except OSError:
             pass
-        return set(), {}
+        return set(), {}, {}, {}
 
     raw_posted = data.get("posted_ids") or []
     if isinstance(raw_posted, list):
@@ -56,7 +56,24 @@ def load_state(path=None):
         log.warning("state file_ids is not a mapping; ignoring it")
         file_ids = {}
     file_ids = {_state_key(k): v for k, v in file_ids.items()}
-    return posted_ids, file_ids
+
+    raw_last_posted = data.get("search_last_posted") or {}
+    search_last_posted = {}
+    if isinstance(raw_last_posted, dict):
+        for key, value in raw_last_posted.items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                search_last_posted[str(key)] = float(value)
+    else:
+        log.warning("state search_last_posted is not a mapping; ignoring it")
+
+    raw_hashes = data.get("seen_hashes") or {}
+    seen_hashes = {}
+    if isinstance(raw_hashes, dict):
+        seen_hashes = {str(k): str(v) for k, v in raw_hashes.items()}
+    else:
+        log.warning("state seen_hashes is not a mapping; ignoring it")
+
+    return posted_ids, file_ids, search_last_posted, seen_hashes
 
 
 def prune_file_ids(file_ids, max_file_ids):
@@ -66,12 +83,25 @@ def prune_file_ids(file_ids, max_file_ids):
     return dict(items[-max_file_ids:])
 
 
-def save_state(posted_ids, file_ids, path=None, max_file_ids=0):
+def save_state(
+    posted_ids,
+    file_ids,
+    path=None,
+    max_file_ids=0,
+    search_last_posted=None,
+    seen_hashes=None,
+):
     state_path = Path(path) if path is not None else STATE_PATH
+    last_posted = search_last_posted or {}
+    hashes = seen_hashes or {}
     payload = {
         "posted_ids": sorted({str(v) for v in posted_ids if v is not None}),
         "file_ids": {
             str(k): v for k, v in prune_file_ids(file_ids, max_file_ids).items()
         },
+        "search_last_posted": {
+            str(k): float(v) for k, v in sorted(last_posted.items())
+        },
+        "seen_hashes": {str(k): str(v) for k, v in sorted(hashes.items())},
     }
     write_json_atomic(state_path, payload)

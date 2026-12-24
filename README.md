@@ -162,6 +162,7 @@ Each entry in `searches`:
 | `exclude_tags` | no | booru default | Tags excluded from this search. |
 | `rating` | no | booru default | Ratings included for this search. |
 | `weight` | no | `1` | Positive selection weight; higher values are picked more often. |
+| `min_interval_hours` | no | `0` | Minimum hours between successful posts from this search. `0` means no extra cooldown. A cooling-down search is skipped until eligible; if none are eligible, the cycle waits. |
 
 #### Supported providers
 
@@ -183,6 +184,9 @@ If you have an old settings file, move its tags into `booru.searches`, add
 | `max_file_mb` | no | `8` | Target maximum uploaded image size in MB. Compression lowers quality and then dimensions until the file fits. Must be greater than 0. |
 | `jpeg_quality` | no | `85` | Starting JPEG/WebP quality from 1 to 100. |
 | `max_download_mb` | no | `200` | High safety ceiling for downloads. Normal large files are still downloaded and compressed; only files above this ceiling are rejected. Must be at least `max_file_mb`. |
+| `download_timeout_seconds` | no | `60` | Timeout in seconds for downloading media files. Must be greater than 0. |
+| `user_agent` | no | browser-like UA | User-Agent header sent when downloading media. Must be non-empty text. |
+| `providers.<name>.referer` | no | provider site URL | Referer header per provider (`gelbooru`, `danbooru`, `safebooru`). Set to `""` to omit the header. |
 
 #### How media processing works
 
@@ -199,7 +203,14 @@ If you have an old settings file, move its tags into `booru.searches`, add
   GIF/WebP images are resized frame-by-frame and saved as animated WebP,
   preserving timing and loop settings.
 - Images already within both `max_dimension` and `max_file_mb` are uploaded
-  unchanged. Videos and other non-Pillow media are uploaded unchanged.
+  unchanged.
+- Videos are compressed to MP4 (H.264/AAC) with ffmpeg when available (the
+  Docker image includes it), targeting the same `max_dimension` and
+  `max_file_mb`. Bitrate is reduced across up to four attempts to fit the
+  target; if ffmpeg is unavailable or fails, the original is uploaded with a
+  warning instead of dropping the post.
+- Provider-appropriate `Referer` headers, timeout, and User-Agent are used for
+  downloads (configurable under `media` and `media.providers`).
 - Output filenames, extensions, and MIME types are updated to match the
   processed format. If Pillow cannot decode an image, the original is uploaded
   with a warning instead of dropping the post.
@@ -274,6 +285,10 @@ posting:
 | --- | --- | --- | --- |
 | `max_file_ids` | no | `0` | Maximum number of cached Misskey drive file IDs to keep. `0` means unlimited. When exceeded, the oldest cached drive IDs are dropped; posted IDs are always kept to prevent duplicate posts. |
 
+State also records per-search last-posted timestamps for `min_interval_hours`
+cooldowns and SHA-256 hashes of processed uploads for duplicate-image skipping.
+These are managed automatically in `state.json`.
+
 ### `schedule`
 
 | Setting | Required | Default | Meaning |
@@ -315,11 +330,14 @@ Container defaults are `/config/settings.yml` and `/data/state.json`. Set
 
 ## Behavior notes
 
-- Each cycle picks a weighted random search preset and fetches a random page
-  from the active provider.
-- Persists posted IDs and drive file IDs atomically in `state.json`, keyed by
-  `provider:id`. Legacy numeric Gelbooru state entries are migrated to
-  `gelbooru:<id>` automatically.
+- Each cycle picks a weighted random eligible search preset (respecting
+  per-search `min_interval_hours` cooldowns) and fetches a random page from the
+  active provider.
+- Persists posted IDs, drive file IDs, search cooldown times, and media hashes
+  atomically in `state.json`, keyed by `provider:id`. Legacy numeric Gelbooru
+  state entries are migrated to `gelbooru:<id>` automatically.
+- Skips candidates whose processed upload bytes match a previously posted
+  SHA-256 hash and tries the next candidate.
 - Tries the next unposted candidate in the same cycle when a candidate's media
   is rejected or fails to decode; instance/auth/network errors still abort the
   cycle.
@@ -334,7 +352,8 @@ Container defaults are `/config/settings.yml` and `/data/state.json`. Set
   `media.max_dimension` and `media.max_file_mb`: static images become JPEG,
   transparency-preserving images use WebP/PNG, and animated GIF/WebP files are
   resized and preserved as animated WebP. Small images already within both
-  targets are left untouched; videos pass through unchanged.
+  targets are left untouched. Videos are compressed to MP4 with ffmpeg when
+  available, falling back to the original if encoding fails.
 - Files are not skipped for being large: only downloads above the high
   `media.max_download_mb` safety ceiling are rejected.
 - Retries transient Misskey upload/note failures with backoff and

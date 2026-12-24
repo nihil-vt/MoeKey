@@ -61,6 +61,9 @@ booru:
       # exclude_tags: [futa]
       # rating: [general, sensitive]
       # weight: 1
+      # Minimum hours between successful posts from this search (0 = no extra
+      # cooldown). Useful for rotating multiple searches at different rates.
+      # min_interval_hours: 0
     # - name: second-search
     #   tags: [another_tag]
     #   weight: 2
@@ -70,8 +73,10 @@ booru:
 # space. Static images are saved as JPEG; images with transparency are saved as
 # WebP (or PNG fallback) preserving alpha; animated GIF/WebP images are resized
 # frame-by-frame and saved as animated WebP. Images already within both limits
-# are left untouched, and videos are uploaded unchanged. Compression lowers
-# quality first, then shrinks dimensions until the file fits.
+# are left untouched. Videos are compressed to MP4 (H.264/AAC) with ffmpeg when
+# installed in the container, falling back to the original if encoding fails.
+# Compression lowers quality/bitrate first, then shrinks dimensions until the
+# file fits.
 media:
   # Maximum width/height in pixels on the longest side; aspect ratio is kept.
   # Must be a positive integer. Lower this for tighter drive space usage.
@@ -86,6 +91,18 @@ media:
   # size limit: larger files are still downloaded and compressed. Only files
   # above this ceiling are rejected. Must be >= max_file_mb.
   max_download_mb: 200
+  # Timeout in seconds for downloading media files. Must be greater than 0.
+  download_timeout_seconds: 60
+  # User-Agent header sent when downloading media.
+  user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+  # Provider-specific download Referer headers. Set to "" to omit the header.
+  providers:
+    gelbooru:
+      referer: https://gelbooru.com/
+    danbooru:
+      referer: https://danbooru.donmai.us/
+    safebooru:
+      referer: https://safebooru.org/
 
 # --- Posting behavior ---
 posting:
@@ -145,7 +162,8 @@ state:
   # Maximum number of cached Misskey drive file IDs to keep (0 = unlimited).
   # When exceeded, the oldest cached drive IDs are dropped; they are only used
   # to repost existing drive files. Posted IDs are always kept so the same post
-  # is never uploaded again.
+  # is never uploaded again. Per-search cooldown times and seen media hashes
+  # are also stored automatically in state.json.
   max_file_ids: 0
 
 # --- Posting schedule ---

@@ -1,5 +1,8 @@
+import json
 import random
+import shutil
 import string
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -10,6 +13,7 @@ import requests
 from .config import (
     DEFAULT_ALT_TEXT_TEMPLATE,
     DEFAULT_CAPTION_TEMPLATE,
+    DEFAULT_DOWNLOAD_TIMEOUT_SECONDS,
     DEFAULT_EXCLUDE_HASHTAGS,
     DEFAULT_JPEG_QUALITY,
     DEFAULT_MAX_ALT_TEXT_CHARS,
@@ -18,6 +22,8 @@ from .config import (
     DEFAULT_MAX_DOWNLOAD_MB,
     DEFAULT_MAX_FILE_MB,
     DEFAULT_MAX_HASHTAGS,
+    DEFAULT_PROVIDER_REFERERS,
+    DEFAULT_USER_AGENT,
     DEFAULT_VISIBILITY,
     HASHTAG_RE,
     log,
@@ -37,6 +43,8 @@ DIMENSION_SCALE = 0.85
 MIN_DIMENSION = 64
 MAX_COMPRESSION_ROUNDS = 20
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
+VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".mkv", ".m4v"}
+MAX_VIDEO_ROUNDS = 4
 
 MIME_TYPES = {
     ".jpg": "image/jpeg",
@@ -59,6 +67,10 @@ class MediaError(Exception):
 
 class MediaTooLargeError(MediaError):
     """Raised when a downloaded file exceeds the configured size limit."""
+
+
+class DuplicateMediaError(MediaError):
+    """Raised when downloaded media matches already-posted content."""
 
 
 class MisskeyAPIError(Exception):
@@ -294,15 +306,160 @@ def _process_image(path, media_cfg=None):
     return out_path, suffix, True
 
 
-def download_image(url, media_cfg=None):
+def _process_video(path, media_cfg=None):
+    """Compress a video with ffmpeg to fit media dimensions and size targets."""
+    media_cfg = media_cfg or {}
+    ffmpeg = shutil.which("ffmpeg")
+    ffprobe = shutil.which("ffprobe")
+    if not ffmpeg or not ffprobe:
+        log.warning("ffmpeg/ffprobe not available; uploading video unchanged")
+        return path, None, False
+
+    max_dimension = int(media_cfg.get("max_dimension", DEFAULT_MAX_DIMENSION))
+    target_mb = float(media_cfg.get("max_file_mb", DEFAULT_MAX_FILE_MB))
+    target_bytes = max(1, int(target_mb * 1024 * 1024))
+
+    probe = subprocess.run(
+        [
+            ffprobe,
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    info = json.loads(probe.stdout or "{}")
+    streams = info.get("streams") if isinstance(info, dict) else None
+    if not isinstance(streams, list):
+        streams = []
+    video_stream = next(
+        (
+            stream
+            for stream in streams
+            if isinstance(stream, dict) and stream.get("codec_type") == "video"
+        ),
+        None,
+    )
+    if video_stream is None:
+        return path, None, False
+    width = int(video_stream.get("width") or 0)
+    height = int(video_stream.get("height") or 0)
+    format_info = info.get("format") if isinstance(info, dict) else {}
+    if not isinstance(format_info, dict):
+        format_info = {}
+    try:
+        duration = float(
+            format_info.get("duration") or video_stream.get("duration") or 0
+        )
+    except (TypeError, ValueError):
+        duration = 0.0
+    has_audio = any(
+        isinstance(stream, dict) and stream.get("codec_type") == "audio"
+        for stream in streams
+    )
+
+    if max(width, height) <= max_dimension and path.stat().st_size <= target_bytes:
+        return path, None, False
+
+    duration = max(duration, 0.1)
+    audio_kbps = 96 if has_audio else 0
+    total_kbps = target_bytes * 8 / 1000 / duration
+    video_kbps = max(50, int(total_kbps * 0.92) - audio_kbps)
+    scale = (
+        f"scale=w='min(iw,{max_dimension})':h='min(ih,{max_dimension})':"
+        "force_original_aspect_ratio=decrease:force_divisible_by=2"
+    )
+    out_path = _new_temp_path(".mp4")
+    try:
+        for attempt in range(MAX_VIDEO_ROUNDS):
+            command = [
+                ffmpeg,
+                "-y",
+                "-i",
+                str(path),
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a?",
+                "-vf",
+                scale,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-b:v",
+                f"{video_kbps}k",
+                "-maxrate",
+                f"{int(video_kbps * 1.5)}k",
+                "-bufsize",
+                f"{int(video_kbps * 2)}k",
+                "-pix_fmt",
+                "yuv420p",
+            ]
+            if has_audio:
+                command.extend(["-c:a", "aac", "-b:a", f"{audio_kbps}k"])
+            else:
+                command.append("-an")
+            command.extend(["-movflags", "+faststart", str(out_path)])
+            subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=600,
+                check=True,
+            )
+            size = out_path.stat().st_size
+            if size <= target_bytes or attempt == MAX_VIDEO_ROUNDS - 1:
+                break
+            ratio = target_bytes / size
+            video_kbps = max(50, int(video_kbps * ratio * 0.9))
+    except Exception:
+        out_path.unlink(missing_ok=True)
+        raise
+
+    if out_path.stat().st_size > target_bytes:
+        log.warning(
+            "Video still exceeds target after %d attempt(s): %dKB > %dKB",
+            MAX_VIDEO_ROUNDS,
+            out_path.stat().st_size // 1024,
+            target_bytes // 1024,
+        )
+    log.info(
+        "Compressed video %dx%d → %s (%dKB)",
+        width,
+        height,
+        out_path.name,
+        out_path.stat().st_size // 1024,
+    )
+    return out_path, ".mp4", True
+
+
+def download_image(url, media_cfg=None, provider="gelbooru"):
     media_cfg = media_cfg or {}
     max_download_mb = float(media_cfg.get("max_download_mb", DEFAULT_MAX_DOWNLOAD_MB))
     max_bytes = int(max_download_mb * 1024 * 1024)
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "Referer": "https://gelbooru.com/",
-    }
-    resp = requests.get(url, headers=headers, timeout=60, stream=True)
+    timeout = float(
+        media_cfg.get("download_timeout_seconds", DEFAULT_DOWNLOAD_TIMEOUT_SECONDS)
+    )
+    user_agent = media_cfg.get("user_agent") or DEFAULT_USER_AGENT
+    providers_cfg = media_cfg.get("providers")
+    provider_cfg = (
+        providers_cfg.get(provider, {}) if isinstance(providers_cfg, dict) else {}
+    )
+    if not isinstance(provider_cfg, dict):
+        provider_cfg = {}
+    referer = provider_cfg.get("referer", DEFAULT_PROVIDER_REFERERS.get(provider, ""))
+    headers = {"User-Agent": user_agent}
+    if referer:
+        headers["Referer"] = referer
+    resp = requests.get(url, headers=headers, timeout=timeout, stream=True)
     try:
         resp.raise_for_status()
         content_type = (
@@ -345,6 +502,22 @@ def download_image(url, media_cfg=None):
                         filename,
                         processed_path.stat().st_size // 1024,
                     )
+    elif content_type.startswith("video/") or ext.lower() in VIDEO_EXTENSIONS:
+        try:
+            processed_path, suffix, converted = _process_video(tmp_path, media_cfg)
+        except Exception as e:
+            log.warning("Video processing failed: %s", e)
+        else:
+            if converted:
+                tmp_path.unlink(missing_ok=True)
+                tmp_path = processed_path
+                if suffix:
+                    filename = str(Path(filename).with_suffix(suffix))
+                log.info(
+                    "Prepared video for upload: %s (%dKB)",
+                    filename,
+                    processed_path.stat().st_size // 1024,
+                )
 
     return str(tmp_path), filename
 

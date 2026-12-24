@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import random
@@ -11,6 +12,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import boorubot.posting as posting
 import bot
 
 
@@ -497,9 +499,11 @@ def test_state_roundtrip_atomic(tmp_path, monkeypatch):
     )
     assert state.exists()
     assert not (state.parent / "state.json.tmp").exists()
-    posted, files = bot.load_state()
+    posted, files, last_posted, hashes = bot.load_state()
     assert posted == {"gelbooru:1", "gelbooru:2", "gelbooru:3"}
     assert files == {"gelbooru:1": "abc"}
+    assert last_posted == {}
+    assert hashes == {}
 
 
 def test_load_state_migrates_legacy_integer_ids(tmp_path, monkeypatch):
@@ -516,6 +520,8 @@ def test_load_state_migrates_legacy_integer_ids(tmp_path, monkeypatch):
     assert bot.load_state() == (
         {"gelbooru:1", "gelbooru:2", "danbooru:42"},
         {"gelbooru:1": "f", "danbooru:42": "g"},
+        {},
+        {},
     )
 
 
@@ -523,7 +529,7 @@ def test_load_state_corrupt_starts_fresh(tmp_path, monkeypatch):
     state = tmp_path / "state.json"
     state.write_text("{not json")
     monkeypatch.setattr(bot, "STATE_PATH", state)
-    assert bot.load_state() == (set(), {})
+    assert bot.load_state() == (set(), {}, {}, {})
     assert (tmp_path / "state.json.corrupt").exists()
 
 
@@ -544,6 +550,7 @@ def test_stale_drive_file_reupload(monkeypatch):
     monkeypatch.setattr(
         bot, "download_image", lambda url, **k: ("/tmp/fake.jpg", "fake.jpg")
     )
+    monkeypatch.setattr(bot, "_sha256_file", lambda path: "testhash")
     monkeypatch.setattr(bot.Path, "exists", lambda self: False)
 
     note_id, file_id = bot.post_image(
@@ -567,6 +574,7 @@ def test_invalid_post_entries_are_skipped(monkeypatch):
     monkeypatch.setattr(
         bot, "download_image", lambda url, **k: ("/tmp/fake.jpg", "fake.jpg")
     )
+    monkeypatch.setattr(bot, "_sha256_file", lambda path: "testhash")
     monkeypatch.setattr(bot, "upload_to_misskey", lambda *a, **k: "fid")
     monkeypatch.setattr(
         bot, "post_to_misskey", lambda *a, **k: {"createdNote": {"id": "n"}}
@@ -658,6 +666,7 @@ def test_post_image_passes_media_settings_to_download(monkeypatch):
     monkeypatch.setattr(
         bot, "post_to_misskey", lambda *a, **k: {"createdNote": {"id": "nid"}}
     )
+    monkeypatch.setattr(bot, "_sha256_file", lambda path: "testhash")
     monkeypatch.setattr(bot.Path, "exists", lambda self: False)
     config = cfg(media={"max_file_mb": 3, "max_download_mb": 50})
     note_id, file_id = bot.post_image(
@@ -822,6 +831,7 @@ def test_post_image_uses_posting_controls(monkeypatch):
     monkeypatch.setattr(
         bot, "download_image", lambda url, **k: ("/tmp/fake.jpg", "fake.jpg")
     )
+    monkeypatch.setattr(bot, "_sha256_file", lambda path: "testhash")
     monkeypatch.setattr(bot, "upload_to_misskey", fake_upload)
     monkeypatch.setattr(bot, "post_to_misskey", fake_post)
     monkeypatch.setattr(bot.Path, "exists", lambda self: False)
@@ -1017,6 +1027,7 @@ def test_post_image_cleans_up_new_upload_on_note_failure(monkeypatch):
     monkeypatch.setattr(
         bot, "download_image", lambda url, **k: ("/tmp/fake.jpg", "fake.jpg")
     )
+    monkeypatch.setattr(bot, "_sha256_file", lambda path: "testhash")
     monkeypatch.setattr(bot, "upload_to_misskey", lambda *a, **k: "newfid")
     monkeypatch.setattr(
         bot,
@@ -1065,13 +1076,13 @@ def test_run_cycle_skips_media_failure_and_posts_next(monkeypatch):
     ]
     calls = []
 
-    def fake_post(cfg, post, stored_file_id=None):
+    def fake_post(cfg, post, stored_file_id=None, seen_hashes=None):
         calls.append(post["id"])
         if post["id"] == "1":
             raise bot.MediaError("bad image")
         return "note", "fid2"
 
-    monkeypatch.setattr(bot, "fetch_posts", lambda cfg: posts)
+    monkeypatch.setattr(bot, "fetch_posts", lambda cfg, **kwargs: posts)
     monkeypatch.setattr(bot, "post_image", fake_post)
     monkeypatch.setattr(bot, "save_state", lambda *a, **k: None)
     posted_ids, file_ids = set(), {}
@@ -1088,11 +1099,11 @@ def test_run_cycle_aborts_on_misskey_auth_error(monkeypatch):
     ]
     calls = []
 
-    def fake_post(cfg, post, stored_file_id=None):
+    def fake_post(cfg, post, stored_file_id=None, seen_hashes=None):
         calls.append(post["id"])
         raise bot.MisskeyAPIError("unauthorized", status_code=401)
 
-    monkeypatch.setattr(bot, "fetch_posts", lambda cfg: posts)
+    monkeypatch.setattr(bot, "fetch_posts", lambda cfg, **kwargs: posts)
     monkeypatch.setattr(bot, "post_image", fake_post)
     with pytest.raises(bot.MisskeyAPIError):
         bot.run_cycle(cfg(), set(), {})
@@ -1110,9 +1121,238 @@ def test_save_state_prunes_old_file_ids(tmp_path, monkeypatch):
         },
         max_file_ids=2,
     )
-    posted, files = bot.load_state()
+    posted, files, last_posted, hashes = bot.load_state()
     assert posted == {"gelbooru:1", "gelbooru:2"}
     assert files == {"gelbooru:2": "b", "gelbooru:3": "c"}
+    assert last_posted == {}
+    assert hashes == {}
+
+
+def test_choose_search_respects_min_interval_cooldown(monkeypatch):
+    searches = [
+        {"name": "a", "weight": 1, "min_interval_hours": 1},
+        {"name": "b", "weight": 2, "min_interval_hours": 0},
+    ]
+    config = {"booru": {"searches": searches}}
+    captured = {}
+
+    def fake_choices(population, weights, k):
+        captured["names"] = [search["name"] for search in population]
+        captured["weights"] = weights
+        return [population[0]]
+
+    monkeypatch.setattr(bot.random, "choices", fake_choices)
+    now = 10000.0
+    result = bot.choose_search(config, {"a": now - 1800}, now)
+    assert result["name"] == "b"
+    assert captured["names"] == ["b"]
+    assert captured["weights"] == [2.0]
+
+    result = bot.choose_search(config, {"a": now - 7200}, now)
+    assert result["name"] == "a"
+    assert captured["names"] == ["a", "b"]
+
+    cooling = {
+        "booru": {
+            "searches": [
+                {"name": "x", "weight": 1, "min_interval_hours": 2},
+            ]
+        }
+    }
+    assert bot.choose_search(cooling, {"x": now - 60}, now) is None
+
+
+def test_state_persists_cooldowns_and_hashes(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot, "STATE_PATH", tmp_path / "state.json")
+    bot.save_state(
+        {"gelbooru:1"},
+        {"gelbooru:1": "f"},
+        search_last_posted={"default": 1234.5},
+        seen_hashes={"abc123": "gelbooru:1"},
+    )
+    assert bot.load_state() == (
+        {"gelbooru:1"},
+        {"gelbooru:1": "f"},
+        {"default": 1234.5},
+        {"abc123": "gelbooru:1"},
+    )
+
+
+def test_post_image_deduplicates_hash_and_records_on_success(tmp_path, monkeypatch):
+    digest = hashlib.sha256(b"same-bytes").hexdigest()
+    uploaded = []
+
+    def fake_download(url, **kwargs):
+        path = tmp_path / "generated.bin"
+        path.write_bytes(b"same-bytes")
+        return str(path), "image.jpg"
+
+    def fake_upload(*args, **kwargs):
+        uploaded.append(args[0])
+        return "fid"
+
+    monkeypatch.setattr(bot, "download_image", fake_download)
+    monkeypatch.setattr(bot, "upload_to_misskey", fake_upload)
+    monkeypatch.setattr(
+        bot,
+        "post_to_misskey",
+        lambda *a, **k: {"createdNote": {"id": "note1"}},
+    )
+    post = {"id": "1", "file_url": "https://example.test/a.jpg", "rating": "general"}
+
+    with pytest.raises(bot.DuplicateMediaError):
+        bot.post_image(cfg(), post, seen_hashes={digest: "gelbooru:99"})
+    assert uploaded == []
+
+    seen_hashes = {}
+    assert bot.post_image(cfg(), post, seen_hashes=seen_hashes) == ("note1", "fid")
+    assert seen_hashes == {digest: "gelbooru:1"}
+    assert uploaded == [str(tmp_path / "generated.bin")]
+
+
+def test_download_image_uses_provider_headers_and_timeout(monkeypatch):
+    calls = []
+
+    def fake_get(url, headers=None, timeout=None, stream=None):
+        calls.append({"headers": headers, "timeout": timeout, "stream": stream})
+        return FakeResponse(
+            status=200,
+            body=b"video-bytes",
+            headers={"Content-Type": "video/mp4"},
+        )
+
+    monkeypatch.setattr(bot.requests, "get", fake_get)
+    monkeypatch.setattr(
+        posting, "_process_video", lambda path, cfg: (path, None, False)
+    )
+    media_cfg = {
+        "max_download_mb": 200,
+        "download_timeout_seconds": 12,
+        "user_agent": "TestAgent/1.0",
+        "providers": {"danbooru": {"referer": "https://custom.test/"}},
+    }
+    path, name = bot.download_image(
+        "https://example.test/file.mp4",
+        media_cfg=media_cfg,
+        provider="danbooru",
+    )
+    try:
+        assert name == "file.mp4"
+        assert path.endswith(".mp4")
+    finally:
+        Path(path).unlink(missing_ok=True)
+    assert calls[0]["timeout"] == 12.0
+    assert calls[0]["stream"] is True
+    assert calls[0]["headers"] == {
+        "User-Agent": "TestAgent/1.0",
+        "Referer": "https://custom.test/",
+    }
+
+
+def test_process_video_compresses_with_ffmpeg(tmp_path, monkeypatch):
+    source = tmp_path / "clip.webm"
+    source.write_bytes(b"input-video" * 100)
+    target_bytes = 1000
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        if command[0] == "/usr/bin/ffprobe":
+            payload = {
+                "streams": [
+                    {"codec_type": "video", "width": 1280, "height": 720},
+                    {"codec_type": "audio"},
+                ],
+                "format": {"duration": "2.0"},
+            }
+            return subprocess.CompletedProcess(
+                command, 0, stdout=json.dumps(payload), stderr=""
+            )
+        Path(command[-1]).write_bytes(b"x" * 500)
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(
+        posting.shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if name in ("ffmpeg", "ffprobe") else None,
+    )
+    monkeypatch.setattr(posting.subprocess, "run", fake_run)
+    out_path, suffix, changed = posting._process_video(
+        source,
+        {
+            "max_dimension": 320,
+            "max_file_mb": target_bytes / (1024 * 1024),
+        },
+    )
+    try:
+        assert changed is True
+        assert suffix == ".mp4"
+        assert out_path.exists()
+        assert out_path.stat().st_size == 500
+    finally:
+        out_path.unlink(missing_ok=True)
+    assert len(calls) == 2
+    command = calls[1]
+    assert command[0] == "/usr/bin/ffmpeg"
+    assert "libx264" in command
+    assert "aac" in command
+    assert any("min(iw,320)" in part for part in command)
+
+
+def test_process_video_without_ffmpeg_leaves_original(tmp_path, monkeypatch):
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"video")
+    monkeypatch.setattr(posting.shutil, "which", lambda name: None)
+    path, suffix, changed = posting._process_video(source, {})
+    assert (path, suffix, changed) == (source, None, False)
+
+
+def test_validate_config_rejects_bad_download_and_search_settings():
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(single_search_cfg(min_interval_hours=-1))
+    assert "min_interval_hours" in str(exc.value)
+
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(cfg(media={"download_timeout_seconds": 0}))
+    assert "download_timeout_seconds" in str(exc.value)
+
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(cfg(media={"user_agent": "  "}))
+    assert "user_agent" in str(exc.value)
+
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(cfg(media={"providers": {"unknown": {"referer": "x"}}}))
+    assert "unknown provider" in str(exc.value)
+
+
+def test_run_cycle_records_search_cooldown(monkeypatch):
+    posts = [
+        {
+            "provider": "gelbooru",
+            "id": "5",
+            "file_url": "u",
+            "rating": "general",
+            "search": "cats",
+        }
+    ]
+    saved = {}
+
+    def fake_post(cfg, post, stored_file_id=None, seen_hashes=None):
+        return "note", "fid"
+
+    def fake_save(posted_ids, file_ids, **kwargs):
+        saved.update(kwargs)
+
+    monkeypatch.setattr(bot, "fetch_posts", lambda cfg, **kwargs: posts)
+    monkeypatch.setattr(bot, "post_image", fake_post)
+    monkeypatch.setattr(bot, "save_state", fake_save)
+    monkeypatch.setattr(bot.time, "time", lambda: 5000.0)
+    search_last_posted = {}
+    seen_hashes = {}
+    assert bot.run_cycle(cfg(), set(), {}, search_last_posted, seen_hashes) is True
+    assert search_last_posted == {"cats": 5000.0}
+    assert saved["search_last_posted"] == {"cats": 5000.0}
+    assert saved["seen_hashes"] is seen_hashes
 
 
 def test_load_config_rejects_legacy_gelbooru_layout(tmp_path):

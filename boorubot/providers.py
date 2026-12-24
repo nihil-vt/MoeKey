@@ -333,14 +333,33 @@ def make_provider(cfg):
     raise ValueError(f"Unknown provider: {provider}")
 
 
-def choose_search(cfg):
+def choose_search(cfg, last_posted=None, now=None):
     searches = cfg["booru"]["searches"]
-    weights = [float(search.get("weight", 1)) for search in searches]
-    return random.choices(searches, weights=weights, k=1)[0]
+    last_posted = last_posted or {}
+    now = time.time() if now is None else now
+    eligible = []
+    weights = []
+    for search in searches:
+        cooldown_hours = float(search.get("min_interval_hours", 0) or 0)
+        last = last_posted.get(search["name"])
+        if cooldown_hours > 0 and isinstance(last, (int, float)):
+            if now - last < cooldown_hours * 3600:
+                continue
+        eligible.append(search)
+        weights.append(float(search.get("weight", 1)))
+    if not eligible:
+        return None
+    return random.choices(eligible, weights=weights, k=1)[0]
 
 
-def fetch_posts(cfg):
+def fetch_posts(cfg, last_posted=None, now=None):
     provider = make_provider(cfg)
-    search = choose_search(cfg)
+    search = choose_search(cfg, last_posted=last_posted, now=now)
+    if search is None:
+        log.info("No searches are due yet; trying later")
+        return []
     log.info("Fetching posts from %s (search: %s)...", provider.name, search["name"])
-    return provider.fetch(search)
+    posts = provider.fetch(search)
+    for post in posts:
+        post["search"] = search["name"]
+    return posts
