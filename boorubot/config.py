@@ -1,0 +1,435 @@
+import logging
+import os
+import re
+import string
+from pathlib import Path
+
+import yaml
+
+_SECRETS = set()
+
+
+def register_secret(value):
+    """Register a credential so it is scrubbed from every log record."""
+    if isinstance(value, str):
+        value = value.strip()
+        if len(value) >= 4:
+            _SECRETS.add(value)
+
+
+def redact(text):
+    if not _SECRETS or not isinstance(text, str):
+        return text
+    for secret in sorted(_SECRETS, key=len, reverse=True):
+        text = text.replace(secret, "[REDACTED]")
+    return text
+
+
+class RedactingFormatter(logging.Formatter):
+    def format(self, record):
+        return redact(super().format(record))
+
+
+LOG_FORMAT = "%(asctime)s [%(levelname)s] %(message)s"
+LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
+for _handler in logging.getLogger().handlers:
+    _handler.setFormatter(RedactingFormatter(LOG_FORMAT, datefmt=LOG_DATE_FORMAT))
+log = logging.getLogger("bot")
+
+SETTINGS_PATH = Path(os.getenv("SETTINGS_FILE") or "/config/settings.yml")
+
+VALID_RATINGS = {"general", "sensitive", "questionable", "explicit"}
+PROVIDERS = {"gelbooru", "danbooru", "safebooru"}
+PROVIDER_RATINGS = {
+    "gelbooru": VALID_RATINGS,
+    "danbooru": VALID_RATINGS,
+    "safebooru": {"general"},
+}
+DEFAULT_MAX_DOWNLOAD_MB = 25
+VALID_VISIBILITY = {"public", "home", "followers"}
+DEFAULT_VISIBILITY = "public"
+DEFAULT_CONTENT_WARNINGS = {
+    "sensitive": "",
+    "questionable": "NSFW",
+    "explicit": "NSFW",
+}
+DEFAULT_CAPTION_TEMPLATE = "Sauce: {source}\n{hashtags}"
+DEFAULT_ALT_TEXT_TEMPLATE = ""
+DEFAULT_MAX_HASHTAGS = 10
+DEFAULT_EXCLUDE_HASHTAGS = [
+    "highres", "absurdres", "commentary", "commentary_request",
+    "english_commentary", "solo", "1girl", "2girls", "multiple_girls",
+]
+ALLOWED_TEMPLATE_FIELDS = {"source", "hashtags", "tags", "rating", "id"}
+HASHTAG_RE = re.compile(r"^\w+$", re.UNICODE)
+PLACEHOLDER_VALUES = {"", "YOUR_TOKEN_HERE", "YOUR_API_KEY_HERE", "YOUR_USER_ID_HERE"}
+PLACEHOLDER_TAGS = {"your_tag_here", "YOUR_TAG_HERE"}
+EXAMPLE_INSTANCE_URL = "https://misskey.example.com"
+
+
+class ConfigError(Exception):
+    """Raised when settings cannot be loaded or are invalid."""
+
+
+def _clean_provider_credential(section_data, key, section_name):
+    value = section_data.get(key)
+    if value is None:
+        value = ""
+    if not isinstance(value, str):
+        raise ConfigError(f"booru.{section_name}.{key} must be text")
+    value = value.strip()
+    if value in PLACEHOLDER_VALUES:
+        value = ""
+    if value:
+        register_secret(value)
+    section_data[key] = value
+    return value
+
+
+def load_config(path=None):
+    settings_path = Path(path) if path is not None else SETTINGS_PATH
+    if not settings_path.is_file():
+        raise ConfigError(
+            f"Settings file not found: {settings_path}\n"
+            "Copy the example settings file and edit it:\n"
+            "  cp settings.example.yml settings.yml"
+        )
+
+    try:
+        with open(settings_path) as f:
+            cfg = yaml.safe_load(f) or {}
+    except yaml.YAMLError as e:
+        raise ConfigError(f"Could not parse {settings_path}: {e}") from e
+    if not isinstance(cfg, dict):
+        raise ConfigError(
+            f"{settings_path} must contain a YAML mapping at the top level"
+        )
+    if "booru" not in cfg and "gelbooru" in cfg:
+        raise ConfigError(
+            f"{settings_path} uses the old top-level 'gelbooru:' layout.\n"
+            "Move it under 'booru:' and add 'provider: gelbooru' and a "
+            "'searches:' list."
+        )
+
+    def section(name):
+        value = cfg.setdefault(name, {})
+        if not isinstance(value, dict):
+            raise ConfigError(f"{settings_path}: '{name}' must be a mapping")
+        return value
+
+    misskey = section("misskey")
+    booru = section("booru")
+    schedule = section("schedule")
+    posting = section("posting")
+
+    def require(section_name, section_data, key, hint):
+        value = section_data.get(key)
+        if not isinstance(value, str) or value.strip() in PLACEHOLDER_VALUES:
+            raise ConfigError(
+                f"{settings_path}: {section_name}.{key} is not set\n"
+                f"Set {section_name}.{key} to {hint}"
+            )
+        return value.strip()
+
+    misskey_token = require("misskey", misskey, "token", "your Misskey API token")
+    register_secret(misskey_token)
+    misskey["token"] = misskey_token
+
+    provider = booru.setdefault("provider", "gelbooru")
+    if not isinstance(provider, str):
+        raise ConfigError(f"{settings_path}: booru.provider must be text")
+    provider = provider.strip()
+    if provider not in PROVIDERS:
+        raise ConfigError(
+            "booru.provider must be one of: " + ", ".join(sorted(PROVIDERS))
+        )
+    booru["provider"] = provider
+
+    gelbooru = booru.setdefault("gelbooru", {})
+    if not isinstance(gelbooru, dict):
+        raise ConfigError(f"{settings_path}: 'booru.gelbooru' must be a mapping")
+    danbooru = booru.setdefault("danbooru", {})
+    if not isinstance(danbooru, dict):
+        raise ConfigError(f"{settings_path}: 'booru.danbooru' must be a mapping")
+
+    gelbooru_key = _clean_provider_credential(gelbooru, "api_key", "gelbooru")
+    gelbooru_uid = _clean_provider_credential(gelbooru, "user_id", "gelbooru")
+    danbooru_user = _clean_provider_credential(danbooru, "username", "danbooru")
+    danbooru_key = _clean_provider_credential(danbooru, "api_key", "danbooru")
+
+    if provider == "gelbooru":
+        if not gelbooru_key or not gelbooru_uid:
+            missing = "api_key" if not gelbooru_key else "user_id"
+            hint = (
+                "your Gelbooru API key"
+                if missing == "api_key"
+                else "your Gelbooru user ID"
+            )
+            raise ConfigError(
+                f"{settings_path}: booru.gelbooru.{missing} is not set\n"
+                f"Set booru.gelbooru.{missing} to {hint}"
+            )
+    elif provider == "danbooru":
+        if bool(danbooru_user) != bool(danbooru_key):
+            raise ConfigError(
+                "booru.danbooru.username and booru.danbooru.api_key must be "
+                "set together, or both left empty for anonymous access"
+            )
+
+    if "exclude_tags" not in booru or booru["exclude_tags"] is None:
+        booru["exclude_tags"] = []
+    if "max_download_mb" not in booru or booru["max_download_mb"] is None:
+        booru["max_download_mb"] = DEFAULT_MAX_DOWNLOAD_MB
+    if "rating" not in booru or booru["rating"] is None:
+        booru["rating"] = sorted(PROVIDER_RATINGS[provider])
+    booru.setdefault("searches", [])
+
+    schedule.setdefault("interval_hours", 1)
+    schedule.setdefault("repost_when_empty", True)
+
+    posting.setdefault("visibility", DEFAULT_VISIBILITY)
+    posting.setdefault("caption_template", DEFAULT_CAPTION_TEMPLATE)
+    posting.setdefault("alt_text_template", DEFAULT_ALT_TEXT_TEMPLATE)
+    posting.setdefault("max_hashtags", DEFAULT_MAX_HASHTAGS)
+    posting.setdefault("exclude_hashtags", list(DEFAULT_EXCLUDE_HASHTAGS))
+    content_warning = posting.setdefault("content_warning", {})
+    if not isinstance(content_warning, dict):
+        raise ConfigError(f"{settings_path}: posting.content_warning must be a mapping")
+    for rating, default in DEFAULT_CONTENT_WARNINGS.items():
+        content_warning.setdefault(rating, default)
+
+    return cfg
+
+
+def _validate_template(field_name, template):
+    if not isinstance(template, str):
+        raise ConfigError(f"posting.{field_name} must be a string")
+    try:
+        parsed = list(string.Formatter().parse(template))
+    except ValueError as e:
+        raise ConfigError(f"posting.{field_name} is not a valid template: {e}") from e
+    fields = {field for _, field, _, _ in parsed if field is not None}
+    unknown = fields - ALLOWED_TEMPLATE_FIELDS
+    if unknown:
+        raise ConfigError(
+            f"posting.{field_name} uses unknown placeholder(s): "
+            f"{', '.join(sorted(unknown))}. Allowed: "
+            f"{', '.join(sorted(ALLOWED_TEMPLATE_FIELDS))}"
+        )
+
+
+def _validate_tags(value, field_name):
+    if not isinstance(value, list) or not value or not all(
+        isinstance(t, str) and t.strip() for t in value
+    ):
+        raise ConfigError(f"{field_name} must be a non-empty list of tag strings")
+    if any(t.strip().lower() in {p.lower() for p in PLACEHOLDER_TAGS} for t in value):
+        raise ConfigError(
+            f"{field_name} still contains the example value 'your_tag_here'\n"
+            "Replace it with at least one search tag"
+        )
+    return [t.strip() for t in value]
+
+
+def _validate_tag_list(value, field_name):
+    if not isinstance(value, list) or not all(
+        isinstance(t, str) and t.strip() for t in value
+    ):
+        raise ConfigError(f"{field_name} must be a list of tag strings")
+    return [t.strip() for t in value]
+
+
+def _validate_ratings(value, allowed, field_name):
+    if not isinstance(value, list) or not value or not all(
+        isinstance(r, str) for r in value
+    ):
+        raise ConfigError(f"{field_name} must be a non-empty list of rating strings")
+    unknown = set(value) - allowed
+    if unknown:
+        raise ConfigError(
+            f"{field_name} has unknown rating(s): {', '.join(sorted(unknown))}. "
+            f"Allowed for this provider: {', '.join(sorted(allowed))}"
+        )
+    return list(value)
+
+
+def _validate_positive_number(value, field_name):
+    if isinstance(value, bool):
+        raise ConfigError(f"{field_name} must be a number")
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as e:
+        raise ConfigError(f"{field_name} must be a number") from e
+    if number <= 0:
+        raise ConfigError(f"{field_name} must be greater than 0")
+    return number
+
+
+def validate_config(cfg):
+    url = cfg["misskey"].get("instance_url", "")
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        raise ConfigError("misskey.instance_url must be an http(s) URL")
+    if url.rstrip("/") == EXAMPLE_INSTANCE_URL:
+        raise ConfigError(
+            "misskey.instance_url is still the example value\n"
+            "Set it to your Misskey instance URL, e.g. https://misskey.io"
+        )
+
+    booru = cfg.get("booru")
+    if not isinstance(booru, dict):
+        raise ConfigError("'booru' must be a mapping")
+    provider = booru.get("provider", "gelbooru")
+    if provider not in PROVIDERS:
+        raise ConfigError(
+            "booru.provider must be one of: " + ", ".join(sorted(PROVIDERS))
+        )
+    allowed_ratings = PROVIDER_RATINGS[provider]
+
+    if provider == "gelbooru":
+        gelbooru = booru.get("gelbooru", {})
+        if not isinstance(gelbooru, dict):
+            raise ConfigError("booru.gelbooru must be a mapping")
+        for key, hint in (
+            ("api_key", "your Gelbooru API key"),
+            ("user_id", "your Gelbooru user ID"),
+        ):
+            value = gelbooru.get(key)
+            if not isinstance(value, str) or value.strip() in PLACEHOLDER_VALUES:
+                raise ConfigError(
+                    f"booru.gelbooru.{key} is not set\n"
+                    f"Set booru.gelbooru.{key} to {hint}"
+                )
+    elif provider == "danbooru":
+        danbooru = booru.get("danbooru", {})
+        if not isinstance(danbooru, dict):
+            raise ConfigError("booru.danbooru must be a mapping")
+        username = (danbooru.get("username") or "").strip()
+        api_key = (danbooru.get("api_key") or "").strip()
+        if username in PLACEHOLDER_VALUES:
+            username = ""
+        if api_key in PLACEHOLDER_VALUES:
+            api_key = ""
+        if bool(username) != bool(api_key):
+            raise ConfigError(
+                "booru.danbooru.username and booru.danbooru.api_key must be "
+                "set together, or both left empty for anonymous access"
+            )
+
+    default_exclude = _validate_tag_list(
+        booru.get("exclude_tags", []), "booru.exclude_tags"
+    )
+    default_rating = _validate_ratings(
+        booru.get("rating", sorted(allowed_ratings)),
+        allowed_ratings,
+        "booru.rating",
+    )
+    max_download_mb = _validate_positive_number(
+        booru.get("max_download_mb", DEFAULT_MAX_DOWNLOAD_MB),
+        "booru.max_download_mb",
+    )
+    booru["exclude_tags"] = default_exclude
+    booru["rating"] = default_rating
+    booru["max_download_mb"] = max_download_mb
+
+    searches = booru.get("searches")
+    if not isinstance(searches, list) or not searches:
+        raise ConfigError("booru.searches must be a non-empty list")
+    seen_names = set()
+    normalized_searches = []
+    for index, search in enumerate(searches, start=1):
+        if not isinstance(search, dict):
+            raise ConfigError(f"booru.searches[{index}] must be a mapping")
+        name = search.get("name") or f"search-{index}"
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigError(f"booru.searches[{index}].name must be text")
+        name = name.strip()
+        if name in seen_names:
+            raise ConfigError(f"Duplicate search name in booru.searches: {name}")
+        seen_names.add(name)
+        tags = _validate_tags(
+            search.get("tags"), f"booru.searches[{name}].tags"
+        )
+        exclude_tags = _validate_tag_list(
+            search.get("exclude_tags", default_exclude),
+            f"booru.searches[{name}].exclude_tags",
+        )
+        rating = _validate_ratings(
+            search.get("rating", default_rating),
+            allowed_ratings,
+            f"booru.searches[{name}].rating",
+        )
+        weight = _validate_positive_number(
+            search.get("weight", 1), f"booru.searches[{name}].weight"
+        )
+        normalized = dict(search)
+        normalized.update({
+            "name": name,
+            "tags": tags,
+            "exclude_tags": exclude_tags,
+            "rating": rating,
+            "weight": weight,
+            "max_download_mb": max_download_mb,
+        })
+        normalized_searches.append(normalized)
+    booru["searches"] = normalized_searches
+
+    try:
+        interval = float(cfg["schedule"]["interval_hours"])
+    except (TypeError, ValueError) as e:
+        raise ConfigError("schedule.interval_hours must be a number") from e
+    if interval <= 0:
+        raise ConfigError("schedule.interval_hours must be greater than 0")
+
+    posting = cfg.get("posting")
+    if posting is None:
+        return
+    if not isinstance(posting, dict):
+        raise ConfigError("'posting' must be a mapping")
+
+    visibility = posting.get("visibility", DEFAULT_VISIBILITY)
+    if visibility not in VALID_VISIBILITY:
+        raise ConfigError(
+            "posting.visibility must be one of: "
+            + ", ".join(sorted(VALID_VISIBILITY))
+        )
+
+    content_warning = posting.get("content_warning", {})
+    if not isinstance(content_warning, dict):
+        raise ConfigError("posting.content_warning must be a mapping")
+    unknown_ratings = set(content_warning) - VALID_RATINGS
+    if unknown_ratings:
+        raise ConfigError(
+            "posting.content_warning has unknown rating(s): "
+            + ", ".join(sorted(unknown_ratings))
+        )
+    for rating, value in content_warning.items():
+        if value is not None and not isinstance(value, str):
+            raise ConfigError(
+                f"posting.content_warning.{rating} must be text or empty"
+            )
+
+    _validate_template(
+        "caption_template",
+        posting.get("caption_template", DEFAULT_CAPTION_TEMPLATE),
+    )
+    _validate_template(
+        "alt_text_template",
+        posting.get("alt_text_template", DEFAULT_ALT_TEXT_TEMPLATE),
+    )
+
+    max_hashtags = posting.get("max_hashtags", DEFAULT_MAX_HASHTAGS)
+    if (
+        isinstance(max_hashtags, bool)
+        or not isinstance(max_hashtags, int)
+        or max_hashtags < 0
+    ):
+        raise ConfigError("posting.max_hashtags must be an integer of 0 or more")
+
+    exclude_hashtags = posting.get(
+        "exclude_hashtags", DEFAULT_EXCLUDE_HASHTAGS
+    )
+    if not isinstance(exclude_hashtags, list) or not all(
+        isinstance(t, str) for t in exclude_hashtags
+    ):
+        raise ConfigError("posting.exclude_hashtags must be a list of strings")

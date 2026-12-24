@@ -9,6 +9,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY bot.py .
+COPY boorubot ./boorubot
 
 RUN useradd --create-home --uid 1000 bot \
     && mkdir -p /data \

@@ -4,7 +4,7 @@
 #   docker compose run --rm misskey-booru-bot python bot.py --check
 #
 # Required values to change: misskey.instance_url, misskey.token,
-# gelbooru.api_key, gelbooru.user_id, and the tags list.
+# the credentials for your chosen booru provider, and at least one search tag.
 
 # --- Misskey account ---
 misskey:
@@ -14,19 +14,31 @@ misskey:
   # and notes.
   token: YOUR_TOKEN_HERE
 
-# --- Gelbooru search and credentials ---
-gelbooru:
-  # API key and user ID from your Gelbooru account options page.
-  api_key: YOUR_API_KEY_HERE
-  user_id: YOUR_USER_ID_HERE
-  # Search tags; at least one is required. Posts matching all tags are eligible.
-  tags:
-    - your_tag_here
-  # Tags excluded from results. Each is sent as "-tag" in the Gelbooru query.
+# --- Booru source ---
+booru:
+  # Active provider: gelbooru, danbooru, or safebooru.
+  # Safebooru needs no credentials and only supports the "general" rating.
+  provider: gelbooru
+
+  # Gelbooru credentials: required when provider is gelbooru.
+  # Get them from your Gelbooru account options page.
+  gelbooru:
+    api_key: YOUR_API_KEY_HERE
+    user_id: YOUR_USER_ID_HERE
+
+  # Danbooru credentials: optional. Leave both empty for anonymous access;
+  # if used, set both your username and API key.
+  danbooru:
+    username: ""
+    api_key: ""
+
+  # Defaults applied to every search below unless the search overrides them.
+
+  # Tags excluded from results. Each is sent as "-tag" in the query.
   exclude_tags: []
   # Ratings to include: general, sensitive, questionable, or explicit.
+  # Allowed values depend on the provider (Safebooru only has general).
   # sensitive, questionable, and explicit posts are uploaded as sensitive.
-  # Omit this list (or include all four) to allow every rating.
   rating:
     - general
     - sensitive
@@ -34,6 +46,21 @@ gelbooru:
     - explicit
   # Maximum download size in MB. Larger files are skipped. Must be > 0.
   max_download_mb: 25
+
+  # One or more searches. Each cycle picks a search at random, weighted by
+  # its "weight" value (higher = more often).
+  searches:
+    - name: default
+      # Search tags; at least one is required. Posts must match all tags.
+      tags:
+        - your_tag_here
+      # Optional per-search overrides:
+      # exclude_tags: [futa]
+      # rating: [general, sensitive]
+      # weight: 1
+    # - name: second-search
+    #   tags: [another_tag]
+    #   weight: 2
 
 # --- Posting behavior ---
 posting:

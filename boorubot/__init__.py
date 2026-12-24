@@ -1,0 +1,1 @@
+"""Misskey booru bot package."""

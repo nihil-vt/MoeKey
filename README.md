@@ -1,7 +1,8 @@
 # misskey-booru-bot
 
-A small bot that fetches images from Gelbooru and posts them to a Misskey
-account, reusing uploaded drive files when reposting.
+A small bot that fetches images from a booru (Gelbooru, Danbooru, or
+Safebooru) and posts them to a Misskey account, reusing uploaded drive files
+when reposting.
 
 ## Quick start (Docker Compose)
 
@@ -22,9 +23,9 @@ Required fields to edit in `settings.yml`:
 | --- | --- |
 | `misskey.instance_url` | Base URL of your Misskey instance, e.g. `https://misskey.io` |
 | `misskey.token` | API token for the bot account |
-| `gelbooru.api_key` | Your Gelbooru API key |
-| `gelbooru.user_id` | Your Gelbooru user ID |
-| `gelbooru.tags` | At least one search tag to post from |
+| `booru.provider` | `gelbooru`, `danbooru`, or `safebooru` |
+| Provider credentials | Gelbooru: `api_key` + `user_id`; Danbooru: optional username + API key; Safebooru: none |
+| `booru.searches[].tags` | At least one search tag to post from |
 
 The `--check` command validates `settings.yml` without posting anything and
 prints a summary with secrets omitted. Follow the logs with
@@ -112,23 +113,39 @@ comments explaining every field inline.
 | `instance_url` | yes | — | Base URL of your Misskey instance, without `/api` at the end. Must start with `http://` or `https://`. |
 | `token` | yes | — | API token for the bot account. Needs permission to create drive files and notes. |
 
-### `gelbooru`
+### `booru`
 
 | Setting | Required | Default | Meaning |
 | --- | --- | --- | --- |
-| `api_key` | yes | — | Gelbooru API key from your account options page. |
-| `user_id` | yes | — | Gelbooru user ID from your account options page. |
-| `tags` | yes | — | Non-empty list of search tags. Posts must match all listed tags. |
-| `exclude_tags` | no | `[]` | List of tags to exclude. Each is sent as `-tag` in the Gelbooru query. |
-| `rating` | no | all four ratings | Ratings to include. Allowed values: `general`, `sensitive`, `questionable`, `explicit`. `sensitive`, `questionable`, and `explicit` posts are uploaded with Misskey's sensitive flag. |
-| `max_download_mb` | no | `25` | Maximum download size in MB. Larger files are skipped. Must be greater than 0. |
+| `provider` | no | `gelbooru` | Active source: `gelbooru`, `danbooru`, or `safebooru`. |
+| `gelbooru.api_key`, `gelbooru.user_id` | when provider is `gelbooru` | — | Gelbooru API credentials from your account options page. |
+| `danbooru.username`, `danbooru.api_key` | no | empty | Optional Danbooru login and API key. Set both or leave both empty for anonymous access with lower rate limits. |
+| `exclude_tags` | no | `[]` | Default excluded tags inherited by every search. Each is sent as `-tag`. |
+| `rating` | no | all allowed for provider | Default ratings inherited by every search. Allowed: `general`, `sensitive`, `questionable`, `explicit` (Safebooru only allows `general`). |
+| `max_download_mb` | no | `25` | Default maximum download size in MB; larger files are skipped. Must be greater than 0. |
+| `searches` | yes | — | Non-empty list of search presets. One is chosen each cycle using weighted random selection. |
 
-### `schedule`
+Each entry in `searches`:
 
 | Setting | Required | Default | Meaning |
 | --- | --- | --- | --- |
-| `interval_hours` | no | `1` | Hours between posts. Decimals are allowed (`0.25` = every 15 minutes). Must be greater than 0. |
-| `repost_when_empty` | no | `true` | If every fetched post was already posted, repost a stored drive file from Misskey. Set to `false` to wait instead. |
+| `name` | no | `search-<n>` | Unique display name used in logs. |
+| `tags` | yes | — | Non-empty list of search tags. Posts must match all tags. |
+| `exclude_tags` | no | booru default | Tags excluded from this search. |
+| `rating` | no | booru default | Ratings included for this search. |
+| `weight` | no | `1` | Positive selection weight; higher values are picked more often. |
+
+#### Supported providers
+
+| Provider | Credentials | Ratings | Notes |
+| --- | --- | --- | --- |
+| `gelbooru` | API key + user ID required | All four | Uses Gelbooru DAPI; supports tag exclusions and rating filters. |
+| `danbooru` | Optional username + API key | All four | Uses Danbooru JSON API; anonymous access works with lower limits. |
+| `safebooru` | None | `general` only | Gelbooru-style API at `safebooru.org`. |
+
+The unified `booru:` section replaces the older top-level `gelbooru:` layout.
+If you have an old settings file, move its tags into `booru.searches`, add
+`provider: gelbooru`, and move its credentials under `booru.gelbooru`.
 
 ### `posting`
 
@@ -140,6 +157,13 @@ comments explaining every field inline.
 | `max_hashtags` | no | `10` | Maximum hashtags generated for `{hashtags}`; `0` disables them. |
 | `exclude_hashtags` | no | common metadata tags | Tag names excluded from hashtags and `{tags}`. |
 | `alt_text_template` | no | empty | Optional drive-file alt text template using the same placeholders. |
+
+### `schedule`
+
+| Setting | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `interval_hours` | no | `1` | Hours between posts. Decimals are allowed (`0.25` = every 15 minutes). Must be greater than 0. |
+| `repost_when_empty` | no | `true` | If every fetched post was already posted, repost a stored drive file from Misskey. Set to `false` to wait instead. |
 
 ### Preview and operations commands
 
@@ -169,13 +193,17 @@ Container defaults are `/config/settings.yml` and `/data/state.json`. Set
 
 ## Behavior notes
 
-- Fetches a random page of Gelbooru posts matching configured tags, exclusions,
-  and ratings.
-- Persists posted IDs and drive file IDs atomically in `state.json`.
+- Each cycle picks a weighted random search preset and fetches a random page
+  from the active provider.
+- Persists posted IDs and drive file IDs atomically in `state.json`, keyed by
+  `provider:id`. Legacy numeric Gelbooru state entries are migrated to
+  `gelbooru:<id>` automatically.
 - Reuses previously uploaded drive files when reposting, and re-uploads
   automatically if a stored drive file is stale.
 - Preserves animated GIFs, transparency, and videos; only oversized static
   RGB/grayscale images are resized and converted to JPEG.
+- Retries transient Misskey upload/note failures with backoff and
+  `Retry-After` support.
 - Scrubs configured credentials from all log output.
 - Invalid or placeholder settings produce direct instructions instead of a
   traceback.
@@ -184,7 +212,8 @@ Container defaults are `/config/settings.yml` and `/data/state.json`. Set
 
 - `settings.yml` contains tokens and keys and is ignored by both git and
   Docker. Only commit `settings.example.yml`.
-- Logs redact the Misskey token, Gelbooru API key, and user ID before output.
+- Logs redact the Misskey token, booru API key, user ID, and Danbooru
+  credentials before output.
 - Docker mounts the project read-only at `/config` only to read
   `settings.yml`; secrets are not copied into the built image.
 
