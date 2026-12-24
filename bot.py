@@ -15,7 +15,6 @@ from boorubot.config import (
     ALLOWED_TEMPLATE_FIELDS,
     DEFAULT_ALT_TEXT_TEMPLATE,
     DEFAULT_CAPTION_TEMPLATE,
-    DEFAULT_CONTENT_WARNINGS,
     DEFAULT_DOWNLOAD_TIMEOUT_SECONDS,
     DEFAULT_EXCLUDE_HASHTAGS,
     DEFAULT_JPEG_QUALITY,
@@ -26,6 +25,9 @@ from boorubot.config import (
     DEFAULT_MAX_FILE_MB,
     DEFAULT_MAX_HASHTAGS,
     DEFAULT_PROVIDER_REFERERS,
+    DEFAULT_SPOILER,
+    DEFAULT_SPOILER_RATINGS,
+    DEFAULT_SPOILER_TEXT,
     DEFAULT_USER_AGENT,
     DEFAULT_VISIBILITY,
     EXAMPLE_INSTANCE_URL,
@@ -61,6 +63,7 @@ from boorubot.posting import (
     _single_line,
     build_alt_text,
     build_caption,
+    build_spoiler,
     delete_drive_file,
     download_image,
     post_to_misskey,
@@ -93,7 +96,6 @@ __all__ = [
     "BACKOFF_BASE",
     "DEFAULT_ALT_TEXT_TEMPLATE",
     "DEFAULT_CAPTION_TEMPLATE",
-    "DEFAULT_CONTENT_WARNINGS",
     "DEFAULT_DOWNLOAD_TIMEOUT_SECONDS",
     "DEFAULT_EXCLUDE_HASHTAGS",
     "DEFAULT_JPEG_QUALITY",
@@ -104,6 +106,9 @@ __all__ = [
     "DEFAULT_MAX_FILE_MB",
     "DEFAULT_MAX_HASHTAGS",
     "DEFAULT_PROVIDER_REFERERS",
+    "DEFAULT_SPOILER",
+    "DEFAULT_SPOILER_RATINGS",
+    "DEFAULT_SPOILER_TEXT",
     "DEFAULT_USER_AGENT",
     "DEFAULT_VISIBILITY",
     "EXAMPLE_INSTANCE_URL",
@@ -141,6 +146,7 @@ __all__ = [
     "_single_line",
     "build_alt_text",
     "build_caption",
+    "build_spoiler",
     "choose_search",
     "delete_drive_file",
     "download_image",
@@ -218,10 +224,7 @@ def post_image(cfg, post, stored_file_id=None, seen_hashes=None, organizer=None)
     text = build_caption(post, posting_cfg)
     alt_text = build_alt_text(post, posting_cfg)
     visibility = posting_cfg.get("visibility", DEFAULT_VISIBILITY)
-    cw_map = posting_cfg.get("content_warning", {})
-    content_warning = (
-        _single_line(cw_map.get(rating) or "") if isinstance(cw_map, dict) else ""
-    )
+    spoiler = build_spoiler(rating, posting_cfg)
 
     file_id = stored_file_id
     newly_uploaded = False
@@ -277,7 +280,7 @@ def post_image(cfg, post, stored_file_id=None, seen_hashes=None, organizer=None)
             instance_url,
             token,
             visibility=visibility,
-            content_warning=content_warning,
+            spoiler=spoiler,
         )
     except MisskeyAPIError as e:
         stale = stored_file_id is not None and e.status_code == 400
@@ -357,15 +360,14 @@ def preview_cycle(cfg):
     chosen = random.choice(usable)
     posting_cfg = cfg.get("posting", {})
     rating = chosen.get("rating", "general")
-    cw_map = posting_cfg.get("content_warning", {})
-    content_warning = cw_map.get(rating, "") if isinstance(cw_map, dict) else ""
+    spoiler = build_spoiler(rating, posting_cfg)
     log.info(
-        "Dry run: %s post #%s — rating: %s; visibility: %s; content warning: %r",
+        "Dry run: %s post #%s — rating: %s; visibility: %s; spoiler: %r",
         chosen.get("provider", "gelbooru"),
         chosen.get("id"),
         rating,
         posting_cfg.get("visibility", DEFAULT_VISIBILITY),
-        content_warning,
+        spoiler,
     )
     log.info("Source: %s", chosen.get("source") or "(none)")
     log.info("Caption:\n%s", build_caption(chosen, posting_cfg) or "(empty)")

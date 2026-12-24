@@ -63,11 +63,9 @@ DEFAULT_PROVIDER_REFERERS = {
 }
 VALID_VISIBILITY = {"public", "home", "followers"}
 DEFAULT_VISIBILITY = "public"
-DEFAULT_CONTENT_WARNINGS = {
-    "sensitive": "",
-    "questionable": "NSFW",
-    "explicit": "NSFW",
-}
+DEFAULT_SPOILER = False
+DEFAULT_SPOILER_TEXT = "NSFW"
+DEFAULT_SPOILER_RATINGS = ["sensitive", "questionable", "explicit"]
 DEFAULT_CAPTION_TEMPLATE = "Sauce: {source}\n{hashtags}"
 DEFAULT_ALT_TEXT_TEMPLATE = ""
 DEFAULT_MAX_CAPTION_CHARS = 3000
@@ -243,11 +241,8 @@ def load_config(path=None):
     posting.setdefault("max_alt_text_chars", DEFAULT_MAX_ALT_TEXT_CHARS)
     posting.setdefault("max_hashtags", DEFAULT_MAX_HASHTAGS)
     posting.setdefault("exclude_hashtags", list(DEFAULT_EXCLUDE_HASHTAGS))
-    content_warning = posting.setdefault("content_warning", {})
-    if not isinstance(content_warning, dict):
-        raise ConfigError(f"{settings_path}: posting.content_warning must be a mapping")
-    for rating, default in DEFAULT_CONTENT_WARNINGS.items():
-        content_warning.setdefault(rating, default)
+    posting.setdefault("spoiler", DEFAULT_SPOILER)
+    posting.setdefault("spoiler_ratings", list(DEFAULT_SPOILER_RATINGS))
 
     return cfg
 
@@ -559,18 +554,27 @@ def validate_config(cfg):
             "posting.visibility must be one of: " + ", ".join(sorted(VALID_VISIBILITY))
         )
 
-    content_warning = posting.get("content_warning", {})
-    if not isinstance(content_warning, dict):
-        raise ConfigError("posting.content_warning must be a mapping")
-    unknown_ratings = set(content_warning) - VALID_RATINGS
-    if unknown_ratings:
+    if "content_warning" in posting:
         raise ConfigError(
-            "posting.content_warning has unknown rating(s): "
-            + ", ".join(sorted(unknown_ratings))
+            "posting.content_warning was replaced by posting.spoiler (true/false) "
+            "and posting.spoiler_ratings"
         )
-    for rating, value in content_warning.items():
-        if value is not None and not isinstance(value, str):
-            raise ConfigError(f"posting.content_warning.{rating} must be text or empty")
+    spoiler = posting.get("spoiler", DEFAULT_SPOILER)
+    if not isinstance(spoiler, bool):
+        raise ConfigError("posting.spoiler must be true or false")
+    posting["spoiler"] = spoiler
+    spoiler_ratings = posting.get("spoiler_ratings", DEFAULT_SPOILER_RATINGS)
+    if not isinstance(spoiler_ratings, list) or not all(
+        isinstance(rating, str) for rating in spoiler_ratings
+    ):
+        raise ConfigError("posting.spoiler_ratings must be a list of rating strings")
+    unknown_spoiler_ratings = set(spoiler_ratings) - VALID_RATINGS
+    if unknown_spoiler_ratings:
+        raise ConfigError(
+            "posting.spoiler_ratings has unknown rating(s): "
+            + ", ".join(sorted(unknown_spoiler_ratings))
+        )
+    posting["spoiler_ratings"] = list(spoiler_ratings)
 
     _validate_template(
         "caption_template",

@@ -80,7 +80,8 @@ def cfg(**overrides):
         "schedule": {"interval_hours": 1, "repost_when_empty": True},
         "posting": {
             "visibility": "public",
-            "content_warning": dict(bot.DEFAULT_CONTENT_WARNINGS),
+            "spoiler": bot.DEFAULT_SPOILER,
+            "spoiler_ratings": list(bot.DEFAULT_SPOILER_RATINGS),
             "caption_template": bot.DEFAULT_CAPTION_TEMPLATE,
             "alt_text_template": bot.DEFAULT_ALT_TEXT_TEMPLATE,
             "max_hashtags": bot.DEFAULT_MAX_HASHTAGS,
@@ -309,7 +310,8 @@ def test_load_config_accepts_valid_settings_and_registers_secrets(tmp_path):
     assert loaded["schedule"]["interval_hours"] == 1
     assert loaded["schedule"]["repost_when_empty"] is True
     assert loaded["posting"]["visibility"] == "public"
-    assert loaded["posting"]["content_warning"] == bot.DEFAULT_CONTENT_WARNINGS
+    assert loaded["posting"]["spoiler"] is False
+    assert loaded["posting"]["spoiler_ratings"] == bot.DEFAULT_SPOILER_RATINGS
     assert loaded["posting"]["caption_template"] == bot.DEFAULT_CAPTION_TEMPLATE
     assert loaded["posting"]["max_hashtags"] == bot.DEFAULT_MAX_HASHTAGS
     assert token not in bot.redact(f"failed with token={token}")
@@ -357,8 +359,16 @@ def test_validate_config_rejects_bad_posting_settings():
     assert "max_hashtags" in str(exc.value)
 
     with pytest.raises(bot.ConfigError) as exc:
-        bot.validate_config(cfg(posting={"content_warning": {"safe": "x"}}))
+        bot.validate_config(cfg(posting={"spoiler": "yes"}))
+    assert "posting.spoiler" in str(exc.value)
+
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(cfg(posting={"spoiler_ratings": ["safe"]}))
     assert "unknown rating" in str(exc.value)
+
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(cfg(posting={"content_warning": {"safe": "x"}}))
+    assert "replaced by posting.spoiler" in str(exc.value)
 
 
 def test_check_command_prints_summary_without_posting(tmp_path, monkeypatch, caplog):
@@ -849,7 +859,8 @@ def test_post_image_uses_posting_controls(monkeypatch):
     config = cfg(
         posting={
             "visibility": "home",
-            "content_warning": {"explicit": "18+"},
+            "spoiler": True,
+            "spoiler_ratings": ["explicit"],
             "alt_text_template": "alt: {tags}",
         }
     )
@@ -864,8 +875,22 @@ def test_post_image_uses_posting_controls(monkeypatch):
     assert seen["sensitive"] is True
     assert seen["comment"] == "alt: tag_one"
     assert seen["visibility"] == "home"
-    assert seen["content_warning"] == "18+"
+    assert seen["spoiler"] == "NSFW"
     assert "#tag_one" in seen["text"]
+
+
+def test_spoiler_is_off_by_default_and_respects_rating_list():
+    explicit_post = {"id": "1", "rating": "explicit"}
+    general_post = {"id": "2", "rating": "general"}
+    assert bot.build_spoiler("explicit", cfg()["posting"]) == ""
+    posting = cfg()["posting"]
+    posting["spoiler"] = True
+    posting["spoiler_ratings"] = ["questionable"]
+    assert bot.build_spoiler("questionable", posting) == "NSFW"
+    assert bot.build_spoiler("explicit", posting) == ""
+    assert bot.build_spoiler("general", posting) == ""
+    assert bot.build_spoiler(explicit_post["rating"], posting) == ""
+    assert bot.build_spoiler(general_post["rating"], posting) == ""
 
 
 def test_misskey_note_retries_transient_500(monkeypatch):

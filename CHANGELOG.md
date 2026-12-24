@@ -37,8 +37,11 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and per-search overrides.
 - Gelbooru, Danbooru (optional credentials), and Safebooru providers with a
   normalized post format and provider-scoped state keys.
-- Posting controls: visibility, per-rating content warnings, caption templates,
-  hashtag limits/exclusions, and optional drive-file alt text.
+- Posting controls: visibility, optional note spoiler (`posting.spoiler` +
+  `posting.spoiler_ratings`), caption templates, hashtag limits/exclusions, and
+  optional drive-file alt text. Drive-file sensitivity is always applied based
+  on rating and does not add a note-level content warning unless spoiler is
+  enabled.
 - `media:` settings for space-efficient uploads: resize/recompress all
   Pillow-supported images (static, transparent, and animated) to fit a maximum
   dimension and target file size before upload.

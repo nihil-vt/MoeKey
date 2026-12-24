@@ -222,13 +222,26 @@ If you have an old settings file, move its tags into `booru.searches`, add
 | Setting | Required | Default | Meaning |
 | --- | --- | --- | --- |
 | `visibility` | no | `public` | Misskey note visibility: `public`, `home`, or `followers`. |
-| `content_warning` | no | `questionable`/`explicit` = `NSFW` | Optional content warning text per rating (`sensitive`, `questionable`, `explicit`). Empty string disables the warning. |
+| `spoiler` | no | `false` | When `true`, add a Misskey content warning/spoiler (`NSFW`) to notes whose rating is in `spoiler_ratings`. Images are still marked sensitive independently via the drive-file `isSensitive` flag. |
+| `spoiler_ratings` | no | all sensitive ratings | Ratings that receive the note spoiler when `spoiler: true`. Any subset of `general`, `sensitive`, `questionable`, `explicit`; default `sensitive`, `questionable`, `explicit`. |
 | `caption_template` | no | `Sauce: {source}\n{hashtags}` | Caption template with placeholders `{source}`, `{hashtags}`, `{tags}`, `{rating}`, `{id}`. Lines whose placeholder is empty are omitted. |
 | `max_hashtags` | no | `10` | Maximum hashtags generated for `{hashtags}`; `0` disables them. |
 | `max_caption_chars` | no | `3000` | Maximum caption length in characters; longer captions are truncated with an ellipsis. Must be a positive integer. |
 | `max_alt_text_chars` | no | `1500` | Maximum drive-file alt text length in characters; longer text is truncated. Must be a positive integer. |
 | `exclude_hashtags` | no | common metadata tags | Tag names excluded from hashtags and `{tags}`. |
 | `alt_text_template` | no | empty | Optional drive-file alt text template using the same placeholders. |
+
+#### Sensitivity vs. note spoiler
+
+- **Drive file sensitivity**: `sensitive`, `questionable`, and `explicit` media
+  uploads are always marked with Misskey's drive-file `isSensitive` flag. This
+  is independent of note-level spoilers.
+- **Note spoiler**: disabled by default (`posting.spoiler: false`). When
+  `posting.spoiler: true`, notes with a rating listed in `spoiler_ratings`
+  receive a Misskey content warning (`cw: "NSFW"`). You can choose any subset
+  of ratings, e.g. only `questionable` and `explicit`.
+- `posting.content_warning` was removed; migrate to `spoiler` and
+  `spoiler_ratings`.
 
 #### Captions, hashtags, and alt text
 

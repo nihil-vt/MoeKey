@@ -23,6 +23,9 @@ from .config import (
     DEFAULT_MAX_FILE_MB,
     DEFAULT_MAX_HASHTAGS,
     DEFAULT_PROVIDER_REFERERS,
+    DEFAULT_SPOILER,
+    DEFAULT_SPOILER_RATINGS,
+    DEFAULT_SPOILER_TEXT,
     DEFAULT_USER_AGENT,
     DEFAULT_VISIBILITY,
     HASHTAG_RE,
@@ -628,7 +631,7 @@ def post_to_misskey(
     token,
     *,
     visibility=DEFAULT_VISIBILITY,
-    content_warning="",
+    spoiler="",
 ):
     url = f"{instance_url.rstrip('/')}/api/notes/create"
     payload = {
@@ -637,8 +640,8 @@ def post_to_misskey(
         "fileIds": [file_id],
         "visibility": visibility,
     }
-    if content_warning:
-        payload["cw"] = content_warning
+    if spoiler:
+        payload["cw"] = spoiler
     resp = _retry_request(
         "note creation", lambda: requests.post(url, json=payload, timeout=30)
     )
@@ -668,6 +671,16 @@ def delete_drive_file(file_id, instance_url, token):
             return
         if isinstance(data, dict) and data.get("error"):
             _misskey_response_json(resp, "file deletion")
+
+
+def build_spoiler(rating, posting_cfg=None):
+    posting_cfg = posting_cfg or {}
+    if not posting_cfg.get("spoiler", DEFAULT_SPOILER):
+        return ""
+    ratings = posting_cfg.get("spoiler_ratings", DEFAULT_SPOILER_RATINGS)
+    if rating in (ratings or []):
+        return DEFAULT_SPOILER_TEXT
+    return ""
 
 
 def _single_line(value):

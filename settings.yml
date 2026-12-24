@@ -109,13 +109,18 @@ posting:
   # Note visibility: public (visible everywhere), home (home timeline only),
   # or followers (followers only).
   visibility: public
-  # Content warning text per rating. Leave empty for no warning.
-  # Sensitive/questionable/explicit posts are always uploaded with the drive-file
-  # sensitive flag; this adds an optional note-level content warning.
-  content_warning:
-    sensitive: ""
-    questionable: "NSFW"
-    explicit: "NSFW"
+  # Images/attachments are always marked sensitive for sensitive, questionable,
+  # and explicit ratings (the Misskey drive-file isSensitive flag). This is
+  # independent of the note-level spoiler below.
+  # Add a Misskey content warning/spoiler ("NSFW") to matching notes only when
+  # spoiler is true. false (default) leaves the note unflagged.
+  spoiler: false
+  # Ratings that receive the note spoiler when spoiler is true. Choose any
+  # subset of: general, sensitive, questionable, explicit.
+  spoiler_ratings:
+    - sensitive
+    - questionable
+    - explicit
   # Caption template for the note text. Placeholders:
   #   {source}   - cleaned post source URL (empty if the post has none)
   #   {hashtags} - generated space-separated hashtags such as "#tag1 #tag2"
