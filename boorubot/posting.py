@@ -1,4 +1,5 @@
 import json
+import math
 import random
 import shutil
 import string
@@ -48,6 +49,10 @@ MAX_COMPRESSION_ROUNDS = 20
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
 VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".mkv", ".m4v"}
 MAX_VIDEO_ROUNDS = 4
+MAX_VIDEO_FPS = 30
+MIN_VIDEO_SHORT_SIDE = 480
+VIDEO_BITS_PER_PIXEL = 0.05
+MAX_VIDEO_VIDEO_KBPS = 12000
 
 MIME_TYPES = {
     ".jpg": "image/jpeg",
@@ -309,8 +314,53 @@ def _process_image(path, media_cfg=None):
     return out_path, suffix, True
 
 
+def _parse_frame_rate(value):
+    try:
+        if isinstance(value, str) and "/" in value:
+            numerator, denominator = value.split("/", 1)
+            denominator_value = float(denominator)
+            if denominator_value <= 0:
+                return MAX_VIDEO_FPS
+            fps = float(numerator) / denominator_value
+        elif value is not None:
+            fps = float(value)
+        else:
+            return float(MAX_VIDEO_FPS)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return float(MAX_VIDEO_FPS)
+    return fps if fps > 0 else float(MAX_VIDEO_FPS)
+
+
+def _run_ffmpeg(command):
+    subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        timeout=600,
+        check=True,
+    )
+
+
+def _video_filters(source_fps, max_side):
+    filters = []
+    if source_fps > MAX_VIDEO_FPS + 0.01:
+        filters.append(f"fps={MAX_VIDEO_FPS}")
+    filters.append(
+        f"scale=w='min(iw,{max_side})':h='min(ih,{max_side})':"
+        "force_original_aspect_ratio=decrease:force_divisible_by=2"
+    )
+    return ",".join(filters)
+
+
 def _process_video(path, media_cfg=None):
-    """Compress a video with ffmpeg to fit media dimensions and size targets."""
+    """Compress a video with ffmpeg to fit media dimensions and size targets.
+
+    Resolution and frame rate are reduced to match the bitrate budget, with a
+    480p quality floor (unless the source is smaller). If hitting the size
+    target would require going below that floor, quality wins and the output
+    may exceed max_file_mb.
+    """
+    path = Path(path)
     media_cfg = media_cfg or {}
     ffmpeg = shutil.which("ffmpeg")
     ffprobe = shutil.which("ffprobe")
@@ -354,6 +404,8 @@ def _process_video(path, media_cfg=None):
         return path, None, False
     width = int(video_stream.get("width") or 0)
     height = int(video_stream.get("height") or 0)
+    if width <= 0 or height <= 0:
+        return path, None, False
     format_info = info.get("format") if isinstance(info, dict) else {}
     if not isinstance(format_info, dict):
         format_info = {}
@@ -367,22 +419,90 @@ def _process_video(path, media_cfg=None):
         isinstance(stream, dict) and stream.get("codec_type") == "audio"
         for stream in streams
     )
+    source_fps = _parse_frame_rate(
+        video_stream.get("avg_frame_rate") or video_stream.get("r_frame_rate")
+    )
 
     if max(width, height) <= max_dimension and path.stat().st_size <= target_bytes:
         return path, None, False
 
     duration = max(duration, 0.1)
-    audio_kbps = 96 if has_audio else 0
-    total_kbps = target_bytes * 8 / 1000 / duration
-    video_kbps = max(50, int(total_kbps * 0.92) - audio_kbps)
-    scale = (
-        f"scale=w='min(iw,{max_dimension})':h='min(ih,{max_dimension})':"
-        "force_original_aspect_ratio=decrease:force_divisible_by=2"
+    effective_fps = min(source_fps, float(MAX_VIDEO_FPS))
+    target_total_kbps = target_bytes * 8 / 1000 / duration * 0.95
+    audio_kbps = 0
+    if has_audio:
+        audio_kbps = 64 if target_total_kbps < 400 else 96
+    video_budget_kbps = min(
+        MAX_VIDEO_VIDEO_KBPS,
+        max(30.0, target_total_kbps - audio_kbps),
     )
+
+    source_long = max(width, height)
+    source_short = min(width, height)
+    aspect = source_long / source_short
+    initial_max_side = min(source_long, max_dimension)
+    floor_short = min(source_short, MIN_VIDEO_SHORT_SIDE)
+    floor_side = min(
+        initial_max_side,
+        int(math.ceil(floor_short * aspect)),
+    )
+    floor_pixels = (floor_side * floor_side) / aspect
+    initial_pixels = (initial_max_side * initial_max_side) / aspect
+    quality_floor_video_kbps = (
+        VIDEO_BITS_PER_PIXEL * floor_pixels * effective_fps / 1000
+    )
+    floor_limited = video_budget_kbps < quality_floor_video_kbps
+    required_pixels = video_budget_kbps * 1000 / (VIDEO_BITS_PER_PIXEL * effective_fps)
+    desired_pixels = max(
+        floor_pixels,
+        min(initial_pixels, required_pixels),
+    )
+    max_side = int(math.floor(math.sqrt(desired_pixels * aspect)))
+    max_side = max(floor_side, min(initial_max_side, max_side))
+    if floor_limited:
+        max_side = floor_side
+        video_kbps = max(video_budget_kbps, quality_floor_video_kbps)
+    else:
+        video_kbps = video_budget_kbps
+
+    filters = _video_filters(source_fps, max_side)
+    scale_factor = min(1.0, max_side / source_long)
+    output_width = max(2, int(round(width * scale_factor / 2)) * 2)
+    output_height = max(2, int(round(height * scale_factor / 2)) * 2)
+
     out_path = _new_temp_path(".mp4")
+    pass_dir = Path(tempfile.mkdtemp(prefix="booru-video-pass-"))
+    pass_log = str(pass_dir / "ffmpeg2pass")
+    attempts = 1 if floor_limited else MAX_VIDEO_ROUNDS
     try:
-        for attempt in range(MAX_VIDEO_ROUNDS):
-            command = [
+        for attempt in range(attempts):
+            pass1 = [
+                ffmpeg,
+                "-y",
+                "-i",
+                str(path),
+                "-map",
+                "0:v:0",
+                "-vf",
+                filters,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-b:v",
+                f"{int(video_kbps)}k",
+                "-passlogfile",
+                pass_log,
+                "-pass",
+                "1",
+                "-pix_fmt",
+                "yuv420p",
+                "-an",
+                "-f",
+                "null",
+                "/dev/null",
+            ]
+            pass2 = [
                 ffmpeg,
                 "-y",
                 "-i",
@@ -392,54 +512,61 @@ def _process_video(path, media_cfg=None):
                 "-map",
                 "0:a?",
                 "-vf",
-                scale,
+                filters,
                 "-c:v",
                 "libx264",
                 "-preset",
                 "fast",
                 "-b:v",
-                f"{video_kbps}k",
-                "-maxrate",
-                f"{int(video_kbps * 1.5)}k",
-                "-bufsize",
-                f"{int(video_kbps * 2)}k",
+                f"{int(video_kbps)}k",
+                "-passlogfile",
+                pass_log,
+                "-pass",
+                "2",
                 "-pix_fmt",
                 "yuv420p",
             ]
             if has_audio:
-                command.extend(["-c:a", "aac", "-b:a", f"{audio_kbps}k"])
+                pass2.extend(["-c:a", "aac", "-b:a", f"{audio_kbps}k"])
             else:
-                command.append("-an")
-            command.extend(["-movflags", "+faststart", str(out_path)])
-            subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                timeout=600,
-                check=True,
-            )
+                pass2.append("-an")
+            pass2.extend(["-movflags", "+faststart", str(out_path)])
+            _run_ffmpeg(pass1)
+            _run_ffmpeg(pass2)
             size = out_path.stat().st_size
-            if size <= target_bytes or attempt == MAX_VIDEO_ROUNDS - 1:
+            if size <= target_bytes or floor_limited or attempt == attempts - 1:
                 break
             ratio = target_bytes / size
-            video_kbps = max(50, int(video_kbps * ratio * 0.9))
+            video_kbps = max(30, int(video_kbps * ratio * 0.92))
     except Exception:
         out_path.unlink(missing_ok=True)
         raise
+    finally:
+        shutil.rmtree(pass_dir, ignore_errors=True)
 
-    if out_path.stat().st_size > target_bytes:
+    final_size = out_path.stat().st_size
+    if final_size > target_bytes:
+        reason = (
+            f"preserving {MIN_VIDEO_SHORT_SIDE}p quality floor"
+            if floor_limited
+            else f"after {attempts} attempt(s)"
+        )
         log.warning(
-            "Video still exceeds target after %d attempt(s): %dKB > %dKB",
-            MAX_VIDEO_ROUNDS,
-            out_path.stat().st_size // 1024,
+            "Video exceeds target size (%dKB > %dKB) %s",
+            final_size // 1024,
             target_bytes // 1024,
+            reason,
         )
     log.info(
-        "Compressed video %dx%d → %s (%dKB)",
+        "Compressed video %dx%d@%.0ffps → ~%dx%d@%.0ffps (%d kbps video, %dKB)",
         width,
         height,
-        out_path.name,
-        out_path.stat().st_size // 1024,
+        source_fps,
+        output_width,
+        output_height,
+        effective_fps,
+        int(video_kbps),
+        final_size // 1024,
     )
     return out_path, ".mp4", True
 

@@ -206,9 +206,13 @@ If you have an old settings file, move its tags into `booru.searches`, add
   unchanged.
 - Videos are compressed to MP4 (H.264/AAC) with ffmpeg when available (the
   Docker image includes it), targeting the same `max_dimension` and
-  `max_file_mb`. Bitrate is reduced across up to four attempts to fit the
-  target; if ffmpeg is unavailable or fails, the original is uploaded with a
-  warning instead of dropping the post.
+  `max_file_mb`. Frame rate is capped at 30 fps; resolution is scaled down to
+  match the bitrate budget using two-pass encoding. A **480p short-side quality
+  floor** is preserved (sources below 480p are never upscaled): if hitting
+  `max_file_mb` would require going below 480p, the video keeps 480p quality
+  and may exceed the size target instead of becoming heavily distorted. If
+  ffmpeg is unavailable or fails, the original is uploaded with a warning
+  instead of dropping the post.
 - Provider-appropriate `Referer` headers, timeout, and User-Agent are used for
   downloads (configurable under `media` and `media.providers`).
 - Output filenames, extensions, and MIME types are updated to match the

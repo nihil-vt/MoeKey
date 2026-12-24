@@ -1302,7 +1302,12 @@ def test_process_video_compresses_with_ffmpeg(tmp_path, monkeypatch):
         if command[0] == "/usr/bin/ffprobe":
             payload = {
                 "streams": [
-                    {"codec_type": "video", "width": 1280, "height": 720},
+                    {
+                        "codec_type": "video",
+                        "width": 1280,
+                        "height": 720,
+                        "avg_frame_rate": "60/1",
+                    },
                     {"codec_type": "audio"},
                 ],
                 "format": {"duration": "2.0"},
@@ -1310,7 +1315,8 @@ def test_process_video_compresses_with_ffmpeg(tmp_path, monkeypatch):
             return subprocess.CompletedProcess(
                 command, 0, stdout=json.dumps(payload), stderr=""
             )
-        Path(command[-1]).write_bytes(b"x" * 500)
+        if "-pass" in command and command[command.index("-pass") + 1] == "2":
+            Path(command[-1]).write_bytes(b"x" * 500)
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
     monkeypatch.setattr(
@@ -1333,12 +1339,134 @@ def test_process_video_compresses_with_ffmpeg(tmp_path, monkeypatch):
         assert out_path.stat().st_size == 500
     finally:
         out_path.unlink(missing_ok=True)
-    assert len(calls) == 2
-    command = calls[1]
-    assert command[0] == "/usr/bin/ffmpeg"
-    assert "libx264" in command
-    assert "aac" in command
-    assert any("min(iw,320)" in part for part in command)
+    assert len(calls) == 3
+    pass1, pass2 = calls[1], calls[2]
+    assert pass1[pass1.index("-pass") + 1] == "1"
+    assert pass2[pass2.index("-pass") + 1] == "2"
+    assert pass2[pass2.index("-c:a") + 1] == "aac"
+    video_filter = pass2[pass2.index("-vf") + 1]
+    assert "fps=30" in video_filter
+    assert "min(iw,320)" in video_filter
+
+
+def test_process_video_long_1080p60_preserves_480p_floor(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.WARNING)
+    source = tmp_path / "long.mp4"
+    with open(source, "wb") as f:
+        f.truncate(9 * 1024 * 1024)
+    target_bytes = 8 * 1024 * 1024
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        if command[0] == "/usr/bin/ffprobe":
+            payload = {
+                "streams": [
+                    {
+                        "codec_type": "video",
+                        "width": 1402,
+                        "height": 1080,
+                        "avg_frame_rate": "60/1",
+                    },
+                    {"codec_type": "audio"},
+                ],
+                "format": {"duration": "375.916667"},
+            }
+            return subprocess.CompletedProcess(
+                command, 0, stdout=json.dumps(payload), stderr=""
+            )
+        if "-pass" in command and command[command.index("-pass") + 1] == "2":
+            with open(command[-1], "wb") as f:
+                f.truncate(9 * 1024 * 1024)
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(
+        posting.shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if name in ("ffmpeg", "ffprobe") else None,
+    )
+    monkeypatch.setattr(posting.subprocess, "run", fake_run)
+    out_path, suffix, changed = posting._process_video(
+        source,
+        {
+            "max_dimension": 1920,
+            "max_file_mb": target_bytes / (1024 * 1024),
+        },
+    )
+    try:
+        assert changed is True
+        assert suffix == ".mp4"
+        assert out_path.stat().st_size > target_bytes
+    finally:
+        out_path.unlink(missing_ok=True)
+    assert len(calls) == 3
+    pass2 = calls[2]
+    video_filter = pass2[pass2.index("-vf") + 1]
+    assert "fps=30" in video_filter
+    scale_value = int(video_filter.split("min(iw,")[1].split(")")[0])
+    assert 600 <= scale_value <= 700
+    bitrate = pass2[pass2.index("-b:v") + 1]
+    assert bitrate.endswith("k")
+    assert 400 <= int(bitrate[:-1]) <= 600
+    assert pass2[pass2.index("-b:a") + 1] == "64k"
+    assert "preserving 480p quality floor" in caplog.text
+
+
+def test_process_video_downscales_within_budget(tmp_path, monkeypatch):
+    source = tmp_path / "normal.mp4"
+    with open(source, "wb") as f:
+        f.truncate(9 * 1024 * 1024)
+    target_bytes = 8 * 1024 * 1024
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        if command[0] == "/usr/bin/ffprobe":
+            payload = {
+                "streams": [
+                    {
+                        "codec_type": "video",
+                        "width": 1920,
+                        "height": 1080,
+                        "avg_frame_rate": "30/1",
+                    }
+                ],
+                "format": {"duration": "30.0"},
+            }
+            return subprocess.CompletedProcess(
+                command, 0, stdout=json.dumps(payload), stderr=""
+            )
+        if "-pass" in command and command[command.index("-pass") + 1] == "2":
+            Path(command[-1]).write_bytes(b"x" * 500)
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(
+        posting.shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if name in ("ffmpeg", "ffprobe") else None,
+    )
+    monkeypatch.setattr(posting.subprocess, "run", fake_run)
+    out_path, suffix, changed = posting._process_video(
+        source,
+        {
+            "max_dimension": 1920,
+            "max_file_mb": target_bytes / (1024 * 1024),
+        },
+    )
+    try:
+        assert changed is True
+        assert suffix == ".mp4"
+    finally:
+        out_path.unlink(missing_ok=True)
+    assert len(calls) == 3
+    pass2 = calls[2]
+    video_filter = pass2[pass2.index("-vf") + 1]
+    scale_value = int(video_filter.split("min(iw,")[1].split(")")[0])
+    assert 1500 <= scale_value <= 1650
+    assert "fps=30" not in video_filter
+    bitrate_value = pass2[pass2.index("-b:v") + 1]
+    assert bitrate_value.endswith("k")
+    assert 2100 <= int(bitrate_value[:-1]) <= 2150
 
 
 def test_process_video_without_ffmpeg_leaves_original(tmp_path, monkeypatch):

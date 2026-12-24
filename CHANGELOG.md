@@ -19,6 +19,9 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Optional Misskey Drive organization (`drive:` settings): exact-rating and
   photos/videos folders, best-effort upload placement, resumable automatic
   backfill for tracked files, folder/state caching, and `--organize-drive`.
+- Quality-aware video encoding: 30fps cap, bitrate-budget resolution scaling,
+  480p short-side quality floor with controlled oversize, and two-pass H.264
+  encoding to avoid bitrate-starved distorted videos.
 - Security hardening: settings guard now also blocks private instance URLs,
   gitleaks CI secret scanning with checksum-verified binary, SHA-pinned GitHub
   Actions, and a read-only/capability-dropped Compose container.

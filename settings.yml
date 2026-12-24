@@ -75,8 +75,10 @@ booru:
 # frame-by-frame and saved as animated WebP. Images already within both limits
 # are left untouched. Videos are compressed to MP4 (H.264/AAC) with ffmpeg when
 # installed in the container, falling back to the original if encoding fails.
-# Compression lowers quality/bitrate first, then shrinks dimensions until the
-# file fits.
+# Frame rate is capped at 30fps and resolution is scaled to match the bitrate
+# budget using two-pass encoding. A 480p short-side quality floor is preserved
+# (never upscaled): if fitting max_file_mb would require going below 480p, the
+# video keeps 480p quality and may exceed max_file_mb instead of looking blocky.
 media:
   # Maximum width/height in pixels on the longest side; aspect ratio is kept.
   # Must be a positive integer. Lower this for tighter drive space usage.
