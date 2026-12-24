@@ -74,9 +74,6 @@ class DriveOrganizer:
         self._folders = folders
         self._folders_ok = True
 
-    def _folder_known(self, folder_id):
-        return any(str(folder.get("id")) == folder_id for folder in self._folders)
-
     def _find_folder(self, name, parent_id):
         for folder in self._folders:
             if folder.get("name") != name:
@@ -105,6 +102,26 @@ class DriveOrganizer:
         self._folders.append(folder)
         return folder["id"]
 
+    def _invalidate_folder_path(self, path):
+        for key in list(self.drive_folders):
+            if key == path or key.startswith(path + "/"):
+                folder_id = self.drive_folders.pop(key)
+                self._folders = [
+                    folder
+                    for folder in self._folders
+                    if str(folder.get("id")) != str(folder_id)
+                ]
+
+    def _is_folder_error(self, error):
+        if not isinstance(error, MisskeyAPIError):
+            return False
+        if error.status_code == 404:
+            return True
+        code = str(error.code or "").upper()
+        if "FOLDER" in code:
+            return True
+        return "folder" in str(error).lower()
+
     def ensure_folder(self, rating, media_type):
         self._load_folders()
         parent_id = None
@@ -113,11 +130,9 @@ class DriveOrganizer:
             path = "/".join(parts[:index])
             name = parts[index - 1]
             cached = self.drive_folders.get(path)
-            if cached and (not self._folders_ok or self._folder_known(cached)):
+            if cached:
                 parent_id = cached
                 continue
-            if cached:
-                self.drive_folders.pop(path, None)
             existing = self._find_folder(name, parent_id) if self._folders_ok else None
             if existing:
                 folder_id = str(existing["id"])
@@ -148,25 +163,35 @@ class DriveOrganizer:
             rating = "general"
         if media_type not in ("photos", "videos"):
             media_type = "photos"
-        try:
-            folder_id = self.ensure_folder(rating, media_type)
-            if current_folder_id and str(current_folder_id) == folder_id:
-                action = "already in"
-            else:
-                self._move_file(file_id, folder_id)
-                action = "moved to"
-        except Exception as e:
-            log.warning("Could not organize drive file %s: %s", file_id, e)
-            return False
+        path = f"{self.root_folder}/{rating}/{media_type}"
+        action = ""
+        for attempt in range(2):
+            try:
+                folder_id = self.ensure_folder(rating, media_type)
+                if current_folder_id and str(current_folder_id) == folder_id:
+                    action = "already in"
+                else:
+                    self._move_file(file_id, folder_id)
+                    action = "moved to"
+                break
+            except Exception as e:
+                if attempt == 0 and self._is_folder_error(e):
+                    log.warning(
+                        "Cached drive folder for %s appears stale (%s); recreating",
+                        path,
+                        e,
+                    )
+                    self._invalidate_folder_path(path)
+                    continue
+                log.warning("Could not organize drive file %s: %s", file_id, e)
+                return False
         self.file_ratings[file_id] = rating
         self.organized_files.add(file_id)
         log.info(
-            "Drive file %s %s %s/%s/%s",
+            "Drive file %s %s %s",
             file_id,
             action,
-            self.root_folder,
-            rating,
-            media_type,
+            path,
         )
         return True
 

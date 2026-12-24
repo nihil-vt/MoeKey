@@ -68,6 +68,9 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Drive organization now trusts cached nested folder IDs and recovers stale
+  folders on move errors instead of recreating duplicate folders after
+  restarts.
 - Secrets are scrubbed from all log output and heartbeat error fields.
 - Misskey uploads validate response JSON/errors and no longer drop animated
   GIFs or transparency during image processing.

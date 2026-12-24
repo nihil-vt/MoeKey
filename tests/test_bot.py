@@ -1611,6 +1611,88 @@ def test_drive_organizer_reuses_existing_folders(monkeypatch):
     assert updates == [{"i": "t", "fileId": "file1", "folderId": "media1"}]
 
 
+def test_drive_organizer_reuses_cached_nested_folders_after_restart(monkeypatch):
+    calls = []
+
+    def fake_post(url, json=None, **kwargs):
+        endpoint = url.rsplit("/api/", 1)[1]
+        calls.append((endpoint, json))
+        if endpoint == "drive/folders":
+            return FakeResponse(
+                json_data=[{"id": "root1", "name": "booru-bot", "parentId": None}]
+            )
+        if endpoint == "drive/files/update":
+            return FakeResponse(json_data={"id": json["fileId"]})
+        raise AssertionError(endpoint)
+
+    monkeypatch.setattr(bot.requests, "post", fake_post)
+    cached = {
+        "booru-bot": "root1",
+        "booru-bot/general": "rating1",
+        "booru-bot/general/photos": "media1",
+    }
+    organizer = bot.DriveOrganizer(cfg(drive={"organize": True}), {}, set(), cached)
+    assert organizer.organize_file("file1", "general", "photos") is True
+    endpoints = [endpoint for endpoint, _ in calls]
+    assert "drive/folders/create" not in endpoints
+    assert calls[-1] == (
+        "drive/files/update",
+        {"i": "t", "fileId": "file1", "folderId": "media1"},
+    )
+    assert cached["booru-bot/general/photos"] == "media1"
+
+
+def test_drive_organizer_recovers_stale_cached_folder(monkeypatch):
+    folders = [{"id": "root1", "name": "booru-bot", "parentId": None}]
+    created = []
+    updates = []
+
+    def fake_post(url, json=None, **kwargs):
+        endpoint = url.rsplit("/api/", 1)[1]
+        if endpoint == "drive/folders":
+            return FakeResponse(json_data=folders)
+        if endpoint == "drive/folders/create":
+            created.append(json)
+            folder = {
+                "id": f"newfolder{len(created)}",
+                "name": json["name"],
+                "parentId": json.get("parentId"),
+            }
+            folders.append(folder)
+            return FakeResponse(json_data=folder)
+        if endpoint == "drive/files/update":
+            updates.append(dict(json))
+            if json["folderId"] == "stale_media":
+                return FakeResponse(
+                    status=404,
+                    json_data={
+                        "error": {
+                            "code": "NO_SUCH_FOLDER",
+                            "message": "No such folder",
+                        }
+                    },
+                )
+            return FakeResponse(json_data={"id": json["fileId"]})
+        raise AssertionError(endpoint)
+
+    monkeypatch.setattr(bot.requests, "post", fake_post)
+    cached = {
+        "booru-bot": "root1",
+        "booru-bot/general": "rating1",
+        "booru-bot/general/photos": "stale_media",
+    }
+    organizer = bot.DriveOrganizer(cfg(drive={"organize": True}), {}, set(), cached)
+    assert organizer.organize_file("file1", "general", "photos") is True
+    assert len(updates) == 2
+    assert updates[0]["folderId"] == "stale_media"
+    assert updates[1]["folderId"] == "newfolder1"
+    assert [item["name"] for item in created] == ["photos"]
+    assert created[0]["parentId"] == "rating1"
+    assert cached["booru-bot/general/photos"] == "newfolder1"
+    assert cached["booru-bot/general"] == "rating1"
+    assert cached["booru-bot"] == "root1"
+
+
 def test_drive_organizer_failure_is_best_effort(monkeypatch):
     monkeypatch.setattr(
         bot.requests,
