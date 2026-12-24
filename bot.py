@@ -654,6 +654,11 @@ def main():
             return 1
         return 0
 
+    if not once:
+        if hasattr(signal, "SIGHUP"):
+            signal.signal(signal.SIGHUP, _handle_reload_signal)
+        write_heartbeat(INITIAL_HEARTBEAT_SECONDS, status="starting")
+
     if cfg.get("drive", {}).get("organize", False) and cfg.get("drive", {}).get(
         "backfill_existing", True
     ):
@@ -674,10 +679,6 @@ def main():
         except Exception as e:
             log.warning("Drive organization backfill failed: %s", e)
 
-    if not once:
-        if hasattr(signal, "SIGHUP"):
-            signal.signal(signal.SIGHUP, _handle_reload_signal)
-        write_heartbeat(INITIAL_HEARTBEAT_SECONDS, status="starting")
     last_stamp = _config_stamp()
 
     while True:
