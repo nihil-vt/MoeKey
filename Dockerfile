@@ -15,4 +15,7 @@ RUN useradd --create-home --uid 1000 bot \
     && chown -R bot:bot /data
 USER bot
 
+HEALTHCHECK --interval=60s --timeout=10s --start-period=30s --retries=3 \
+    CMD ["python", "bot.py", "--healthcheck"]
+
 CMD ["python", "-u", "bot.py"]

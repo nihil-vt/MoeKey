@@ -53,6 +53,14 @@ def cfg(**overrides):
         },
         "misskey": {"instance_url": "https://example.test", "token": "t"},
         "schedule": {"interval_hours": 1, "repost_when_empty": True},
+        "posting": {
+            "visibility": "public",
+            "content_warning": dict(bot.DEFAULT_CONTENT_WARNINGS),
+            "caption_template": bot.DEFAULT_CAPTION_TEMPLATE,
+            "alt_text_template": bot.DEFAULT_ALT_TEXT_TEMPLATE,
+            "max_hashtags": bot.DEFAULT_MAX_HASHTAGS,
+            "exclude_hashtags": list(bot.DEFAULT_EXCLUDE_HASHTAGS),
+        },
     }
     for key, value in overrides.items():
         base[key].update(value)
@@ -193,12 +201,11 @@ def test_rating_filter_added_to_query(monkeypatch):
     assert "rating:explicit" not in tags
 
 
-def test_load_config_missing_file_gives_setup_hint(tmp_path, caplog):
-    caplog.set_level(logging.ERROR)
-    with pytest.raises(SystemExit):
+def test_load_config_missing_file_gives_setup_hint(tmp_path):
+    with pytest.raises(bot.ConfigError) as exc:
         bot.load_config(tmp_path / "settings.yml")
-    assert "Settings file not found" in caplog.text
-    assert "cp settings.example.yml settings.yml" in caplog.text
+    assert "Settings file not found" in str(exc.value)
+    assert "cp settings.example.yml settings.yml" in str(exc.value)
 
 
 @pytest.mark.parametrize(
@@ -210,16 +217,15 @@ def test_load_config_missing_file_gives_setup_hint(tmp_path, caplog):
     ],
 )
 def test_load_config_rejects_placeholder_fields(
-    tmp_path, caplog, section, key, placeholder
+    tmp_path, section, key, placeholder
 ):
-    caplog.set_level(logging.ERROR)
     data = settings_data()
     data[section][key] = placeholder
     path = tmp_path / "settings.yml"
     path.write_text(yaml.safe_dump(data))
-    with pytest.raises(SystemExit):
+    with pytest.raises(bot.ConfigError) as exc:
         bot.load_config(path)
-    assert f"{section}.{key}" in caplog.text
+    assert f"{section}.{key}" in str(exc.value)
 
 
 def test_load_config_accepts_valid_settings_and_registers_secrets(tmp_path):
@@ -244,20 +250,41 @@ def test_load_config_accepts_valid_settings_and_registers_secrets(tmp_path):
     assert loaded["gelbooru"]["exclude_tags"] == []
     assert loaded["schedule"]["interval_hours"] == 1
     assert loaded["schedule"]["repost_when_empty"] is True
+    assert loaded["posting"]["visibility"] == "public"
+    assert loaded["posting"]["content_warning"] == bot.DEFAULT_CONTENT_WARNINGS
+    assert loaded["posting"]["caption_template"] == bot.DEFAULT_CAPTION_TEMPLATE
+    assert loaded["posting"]["max_hashtags"] == bot.DEFAULT_MAX_HASHTAGS
     assert token not in bot.redact(f"failed with token={token}")
 
 
-def test_validate_config_rejects_example_values(caplog):
-    caplog.set_level(logging.ERROR)
-    with pytest.raises(SystemExit):
+def test_validate_config_rejects_example_values():
+    with pytest.raises(bot.ConfigError) as exc:
         bot.validate_config(cfg(gelbooru={"tags": ["your_tag_here"]}))
-    assert "your_tag_here" in caplog.text
+    assert "your_tag_here" in str(exc.value)
 
-    with pytest.raises(SystemExit):
+    with pytest.raises(bot.ConfigError) as exc:
         bot.validate_config(
             cfg(misskey={"instance_url": bot.EXAMPLE_INSTANCE_URL})
         )
-    assert "misskey.instance_url" in caplog.text
+    assert "misskey.instance_url" in str(exc.value)
+
+
+def test_validate_config_rejects_bad_posting_settings():
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(cfg(posting={"visibility": "secret"}))
+    assert "visibility" in str(exc.value)
+
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(cfg(posting={"caption_template": "Hi {unknown}"}))
+    assert "unknown placeholder" in str(exc.value)
+
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(cfg(posting={"max_hashtags": -1}))
+    assert "max_hashtags" in str(exc.value)
+
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(cfg(posting={"content_warning": {"safe": "x"}}))
+    assert "unknown rating" in str(exc.value)
 
 
 def test_check_command_prints_summary_without_posting(
@@ -490,3 +517,149 @@ def test_oversized_rgb_image_converted_to_jpeg(tmp_path):
     with Image.open(path) as img:
         assert img.format == "JPEG"
         assert max(img.size) <= 10
+
+
+def test_build_caption_uses_template_and_drops_empty_lines():
+    post = {
+        "id": "5",
+        "rating": "explicit",
+        "source": "",
+        "tags": "solo valid_tag extra_tag",
+    }
+    posting = {
+        "caption_template": "Title {id}\nSauce: {source}\n{hashtags}\nTags: {tags}",
+        "alt_text_template": "{tags} [{rating}]",
+        "max_hashtags": 1,
+        "exclude_hashtags": ["solo"],
+    }
+    assert bot.build_caption(post, posting) == (
+        "Title 5\n#valid_tag\nTags: valid_tag, extra_tag"
+    )
+    assert bot.build_alt_text(post, posting) == "valid_tag, extra_tag [explicit]"
+
+
+def test_post_image_uses_posting_controls(monkeypatch):
+    seen = {}
+
+    def fake_upload(
+        file_path, original_name, is_sensitive, instance_url, token, comment=""
+    ):
+        seen["sensitive"] = is_sensitive
+        seen["comment"] = comment
+        return "fid"
+
+    def fake_post(file_id, text, instance_url, token, **kwargs):
+        seen["text"] = text
+        seen.update(kwargs)
+        return {"createdNote": {"id": "nid"}}
+
+    monkeypatch.setattr(
+        bot, "download_image", lambda url, **k: ("/tmp/fake.jpg", "fake.jpg")
+    )
+    monkeypatch.setattr(bot, "upload_to_misskey", fake_upload)
+    monkeypatch.setattr(bot, "post_to_misskey", fake_post)
+    monkeypatch.setattr(bot.Path, "exists", lambda self: False)
+    config = cfg(posting={
+        "visibility": "home",
+        "content_warning": {"explicit": "18+"},
+        "alt_text_template": "alt: {tags}",
+    })
+    post = {
+        "id": "1",
+        "file_url": "https://example.test/a.jpg",
+        "rating": "explicit",
+        "source": "https://src.test/1",
+        "tags": "solo tag_one",
+    }
+    assert bot.post_image(config, post) == ("nid", "fid")
+    assert seen["sensitive"] is True
+    assert seen["comment"] == "alt: tag_one"
+    assert seen["visibility"] == "home"
+    assert seen["content_warning"] == "18+"
+    assert "#tag_one" in seen["text"]
+
+
+def test_misskey_note_retries_transient_500(monkeypatch):
+    responses = [
+        FakeResponse(status=500, body=b"oops", headers={"Content-Type": "text/plain"}),
+        FakeResponse(json_data={"createdNote": {"id": "n1"}}),
+    ]
+    calls = []
+
+    def fake_post(*args, **kwargs):
+        calls.append(kwargs)
+        return responses.pop(0)
+
+    monkeypatch.setattr(bot.requests, "post", fake_post)
+    slept = []
+    monkeypatch.setattr(bot.time, "sleep", slept.append)
+    result = bot.post_to_misskey("f", "t", "https://example.test", "tok")
+    assert result["createdNote"]["id"] == "n1"
+    assert len(calls) == 2
+    assert len(slept) == 1
+
+
+def test_dry_run_does_not_post_or_save(
+    tmp_path, monkeypatch, caplog
+):
+    caplog.set_level(logging.INFO)
+    settings_file = tmp_path / "settings.yml"
+    settings_file.write_text(yaml.safe_dump(settings_data()))
+    monkeypatch.setattr(bot, "SETTINGS_PATH", settings_file)
+    monkeypatch.setattr(bot, "STATE_PATH", tmp_path / "state" / "state.json")
+    monkeypatch.setattr(
+        bot, "fetch_gelbooru_posts",
+        lambda config: [{
+            "id": "9",
+            "file_url": "https://example.test/a.jpg",
+            "rating": "explicit",
+            "source": "https://src.test/9",
+            "tags": "solo tag_one",
+        }],
+    )
+
+    def fail(*args, **kwargs):
+        raise AssertionError("dry run must not download, upload, post, or save")
+
+    for name in ("download_image", "upload_to_misskey", "post_to_misskey", "save_state"):
+        monkeypatch.setattr(bot, name, fail)
+    monkeypatch.setattr(bot.sys, "argv", ["bot.py", "--dry-run"])
+    assert bot.main() == 0
+    assert "Dry run: post #9" in caplog.text
+    assert "#tag_one" in caplog.text
+
+
+def test_healthcheck_uses_heartbeat_deadline(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot, "STATE_PATH", tmp_path / "state" / "state.json")
+    monkeypatch.setattr(bot.time, "time", lambda: 1000.0)
+    assert bot.run_healthcheck() == 1
+    bot.write_heartbeat(60, status="ok")
+    assert bot.run_healthcheck() == 0
+    monkeypatch.setattr(
+        bot.time, "time",
+        lambda: 1000.0 + 60 + bot.HEALTHCHECK_GRACE_SECONDS + 1,
+    )
+    assert bot.run_healthcheck() == 1
+
+
+def test_reload_config_success_and_failure(tmp_path, monkeypatch):
+    settings_file = tmp_path / "settings.yml"
+    monkeypatch.setattr(bot, "SETTINGS_PATH", settings_file)
+    old = cfg()
+
+    same, interval, reloaded = bot._reload_config(old, 3600)
+    assert (same, interval, reloaded) == (old, 3600, False)
+
+    data = settings_data()
+    data["schedule"]["interval_hours"] = 2
+    settings_file.write_text(yaml.safe_dump(data))
+    updated, interval, reloaded = bot._reload_config(old, 3600)
+    assert reloaded is True
+    assert updated["schedule"]["interval_hours"] == 2
+    assert interval == 7200
+
+
+def test_reload_signal_wakes_wait():
+    bot._RELOAD_EVENT.clear()
+    bot._handle_reload_signal(None, None)
+    assert bot._wait_for_reload(60, bot._config_stamp()) is True

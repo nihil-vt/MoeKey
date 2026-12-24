@@ -130,6 +130,37 @@ comments explaining every field inline.
 | `interval_hours` | no | `1` | Hours between posts. Decimals are allowed (`0.25` = every 15 minutes). Must be greater than 0. |
 | `repost_when_empty` | no | `true` | If every fetched post was already posted, repost a stored drive file from Misskey. Set to `false` to wait instead. |
 
+### `posting`
+
+| Setting | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `visibility` | no | `public` | Misskey note visibility: `public`, `home`, or `followers`. |
+| `content_warning` | no | `questionable`/`explicit` = `NSFW` | Optional content warning text per rating (`sensitive`, `questionable`, `explicit`). Empty string disables the warning. |
+| `caption_template` | no | `Sauce: {source}\n{hashtags}` | Caption template with placeholders `{source}`, `{hashtags}`, `{tags}`, `{rating}`, `{id}`. Lines whose placeholder is empty are omitted. |
+| `max_hashtags` | no | `10` | Maximum hashtags generated for `{hashtags}`; `0` disables them. |
+| `exclude_hashtags` | no | common metadata tags | Tag names excluded from hashtags and `{tags}`. |
+| `alt_text_template` | no | empty | Optional drive-file alt text template using the same placeholders. |
+
+### Preview and operations commands
+
+```bash
+# Validate settings and print a safe summary
+docker compose run --rm misskey-booru-bot python bot.py --check
+
+# Preview one candidate post and caption without downloading or posting
+docker compose run --rm misskey-booru-bot python bot.py --dry-run
+
+# Post one cycle and exit
+docker compose run --rm misskey-booru-bot python bot.py --once
+```
+
+- Edit `settings.yml` while the bot is running: changes are picked up
+  automatically, or immediately with
+  `docker compose kill -s HUP misskey-booru-bot`. Invalid edits are logged and
+  the previous settings stay active.
+- The image includes a Docker `HEALTHCHECK` based on a heartbeat file written
+  next to `state.json`; it becomes unhealthy if cycles stop completing.
+
 ### Advanced path overrides
 
 Container defaults are `/config/settings.yml` and `/data/state.json`. Set
