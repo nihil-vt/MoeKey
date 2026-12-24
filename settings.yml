@@ -66,15 +66,25 @@ booru:
     #   weight: 2
 
 # --- Media processing ---
+# Before upload, Pillow-supported images are resized and recompressed to save
+# space. Static images are saved as JPEG; images with transparency are saved as
+# WebP (or PNG fallback) preserving alpha; animated GIF/WebP images are resized
+# frame-by-frame and saved as animated WebP. Images already within both limits
+# are left untouched, and videos are uploaded unchanged. Compression lowers
+# quality first, then shrinks dimensions until the file fits.
 media:
-  # Images are resized to fit within this many pixels on the longest side.
+  # Maximum width/height in pixels on the longest side; aspect ratio is kept.
+  # Must be a positive integer. Lower this for tighter drive space usage.
   max_dimension: 1920
-  # Target maximum uploaded image size in MB; compression repeats until it fits.
+  # Target maximum uploaded image size in MB. Must be > 0 and <= max_download_mb.
+  # Some Misskey instances have lower upload limits; set this below your limit.
   max_file_mb: 8
-  # Starting JPEG/WebP quality (1-100).
+  # Starting JPEG/WebP quality from 1-100. It is automatically lowered toward
+  # 40 if needed to meet max_file_mb before dimensions are reduced.
   jpeg_quality: 85
-  # Safety ceiling for downloads in MB (not a normal skip limit).
-  # Larger files are still compressed; only files above this ceiling are rejected.
+  # High safety ceiling for source downloads in MB. This is NOT the normal post
+  # size limit: larger files are still downloaded and compressed. Only files
+  # above this ceiling are rejected. Must be >= max_file_mb.
   max_download_mb: 200
 
 # --- Posting behavior ---

@@ -174,6 +174,28 @@ If you have an old settings file, move its tags into `booru.searches`, add
 | `jpeg_quality` | no | `85` | Starting JPEG/WebP quality from 1 to 100. |
 | `max_download_mb` | no | `200` | High safety ceiling for downloads. Normal large files are still downloaded and compressed; only files above this ceiling are rejected. Must be at least `max_file_mb`. |
 
+#### How media processing works
+
+- Files are not skipped for being large. Only downloads exceeding
+  `media.max_download_mb` are rejected; everything else is downloaded and
+  processed before upload.
+- Images larger than `media.max_dimension` on the longest side are resized
+  proportionally.
+- If an image is still larger than `media.max_file_mb`, compression reduces
+  quality from `media.jpeg_quality` down toward 40, then shrinks dimensions in
+  steps until the file fits or a minimum size is reached.
+- Static RGB/grayscale images are saved as JPEG. Images with transparency are
+  saved as WebP (or PNG if WebP is unavailable) with alpha preserved. Animated
+  GIF/WebP images are resized frame-by-frame and saved as animated WebP,
+  preserving timing and loop settings.
+- Images already within both `max_dimension` and `max_file_mb` are uploaded
+  unchanged. Videos and other non-Pillow media are uploaded unchanged.
+- Output filenames, extensions, and MIME types are updated to match the
+  processed format. If Pillow cannot decode an image, the original is uploaded
+  with a warning instead of dropping the post.
+- Check your Misskey instance's maximum upload size and keep
+  `media.max_file_mb` at or below it.
+
 ### `posting`
 
 | Setting | Required | Default | Meaning |
