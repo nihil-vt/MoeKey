@@ -411,6 +411,7 @@ def test_settings_safety_checker_rejects_real_credentials(tmp_path):
     repo = Path(__file__).resolve().parents[1]
     script = repo / "scripts" / "check_settings_safe.py"
     data = yaml.safe_load((repo / "settings.yml").read_text())
+    data["misskey"]["instance_url"] = "https://private.example"
     data["misskey"]["token"] = "real-secret-token"
     data["booru"]["gelbooru"]["api_key"] = "real-api-key"
     settings_path = tmp_path / "settings.yml"
@@ -422,6 +423,7 @@ def test_settings_safety_checker_rejects_real_credentials(tmp_path):
         check=False,
     )
     assert result.returncode == 1
+    assert "misskey.instance_url" in result.stderr
     assert "misskey.token" in result.stderr
     assert "booru.gelbooru.api_key" in result.stderr
 
@@ -430,6 +432,7 @@ def test_settings_safety_checker_allows_placeholders(tmp_path):
     repo = Path(__file__).resolve().parents[1]
     script = repo / "scripts" / "check_settings_safe.py"
     data = yaml.safe_load((repo / "settings.yml").read_text())
+    data["misskey"]["instance_url"] = "https://misskey.example.com"
     data["misskey"]["token"] = "YOUR_TOKEN_HERE"
     settings_path = tmp_path / "settings.yml"
     settings_path.write_text(yaml.safe_dump(data))

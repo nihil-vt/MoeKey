@@ -9,7 +9,9 @@ from pathlib import Path
 import yaml
 
 SAFE_VALUES = {"", "YOUR_TOKEN_HERE", "YOUR_API_KEY_HERE", "YOUR_USER_ID_HERE"}
+SAFE_INSTANCE_URLS = {"https://misskey.example.com"}
 SENSITIVE_PATHS = (
+    ("misskey", "instance_url"),
     ("misskey", "token"),
     ("booru", "gelbooru", "api_key"),
     ("booru", "gelbooru", "user_id"),
@@ -41,6 +43,12 @@ def find_unsafe_credentials(text):
         if not found or value is None:
             continue
         if isinstance(value, str) and value.strip() in SAFE_VALUES:
+            continue
+        if (
+            path == ("misskey", "instance_url")
+            and isinstance(value, str)
+            and value.strip().rstrip("/") in SAFE_INSTANCE_URLS
+        ):
             continue
         unsafe.append(".".join(path))
     return unsafe

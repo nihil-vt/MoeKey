@@ -12,6 +12,9 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   fails, clean up newly uploaded drive files when note creation fails, and
   configurable caption/alt-text character limits.
 - Optional `state.max_file_ids` pruning plus state backup/restore instructions.
+- Security hardening: settings guard now also blocks private instance URLs,
+  gitleaks CI secret scanning with checksum-verified binary, SHA-pinned GitHub
+  Actions, and a read-only/capability-dropped Compose container.
 - Non-posting provider smoke-check script: `scripts/check_providers.py`.
 - CI Docker job that validates Compose config, builds the image, and runs
   container `--check`/`--healthcheck` smoke tests.

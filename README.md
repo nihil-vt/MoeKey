@@ -346,12 +346,17 @@ Container defaults are `/config/settings.yml` and `/data/state.json`. Set
 ## Security notes
 
 - `settings.yml` is tracked with blank defaults. Fill in your local copy, but
-  never commit real tokens, keys, or user IDs. The included
-  `.githooks/pre-commit` hook and CI check reject non-empty credential fields;
-  enable the hook with `git config core.hooksPath .githooks`.
+  never commit real tokens, keys, user IDs, or your private instance URL. The
+  included `.githooks/pre-commit` hook and CI check reject non-empty credential
+  fields and instance URLs; enable the hook with
+  `git config core.hooksPath .githooks`.
+- CI also runs a gitleaks scan across the repository with an allowlist for
+  deliberately fake test fixtures.
 - Docker excludes `settings.yml` from the image build context and mounts the
   project read-only at `/config` only to read it; secrets are not baked into
   images.
+- The Compose service runs hardened: read-only root filesystem, `/tmp` tmpfs,
+  dropped capabilities, and `no-new-privileges`.
 - Logs redact the Misskey token, booru API key, user ID, and Danbooru
   credentials before output.
 - Report security issues privately as described in [SECURITY.md](SECURITY.md).

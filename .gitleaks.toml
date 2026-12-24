@@ -1,0 +1,10 @@
+title = "misskey-booru-bot gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Test fixtures contain deliberately fake credential strings"
+paths = [
+  '''^tests/''',
+]

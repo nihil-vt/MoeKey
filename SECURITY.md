@@ -16,6 +16,12 @@ Include:
 Do not include real Misskey tokens, booru API keys, instance URLs, or private
 state data in reports. Redact logs before sharing.
 
+## Automated checks
+
+CI runs a settings-credential guard plus a gitleaks repository scan. These
+checks reduce accidental leaks but do not replace private vulnerability
+reporting.
+
 ## Supported versions
 
 Security fixes are applied to the `main` branch. There are no maintained

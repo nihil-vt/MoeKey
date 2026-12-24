@@ -5,14 +5,31 @@ on:
   pull_request:
 
 jobs:
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install gitleaks
+        run: |
+          curl -fsSL -o /tmp/gitleaks.tar.gz \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          curl -fsSL -o /tmp/gitleaks_checksums.txt \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_checksums.txt
+          (cd /tmp && grep 'gitleaks_8.30.1_linux_x64.tar.gz' gitleaks_checksums.txt | sha256sum -c -)
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+      - name: Scan for secrets
+        run: |
+          /tmp/gitleaks detect --no-git --source . --config .gitleaks.toml \
+            --redact --verbose --exit-code 1
+
   test:
     runs-on: ubuntu-latest
     strategy:
       matrix:
         python-version: ["3.11", "3.12"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install dependencies
@@ -33,7 +50,7 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Validate Compose config
         run: docker compose config > /dev/null
       - name: Build image
@@ -51,6 +68,10 @@ jobs:
               - name: default
                 tags: [cat]
           EOF
-          docker run --rm -v /tmp/ci-config:/config:ro misskey-booru-bot:ci python bot.py --check
-          docker run --rm --entrypoint sh misskey-booru-bot:ci -c \
+          docker run --rm --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            -v /tmp/ci-config:/config:ro misskey-booru-bot:ci python bot.py --check
+          docker run --rm --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges:true --volume /data \
+            --entrypoint sh misskey-booru-bot:ci -c \
             'python -c "import bot; bot.write_heartbeat(60, status=\"ok\")" && python bot.py --healthcheck'
