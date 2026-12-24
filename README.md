@@ -67,7 +67,16 @@ The bot also runs as a long-lived **RunPod Pod** (CPU is sufficient; no GPU or
 exposed port is needed). Use a Pod rather than Serverless, because the bot runs
 a continuous post/sleep loop and needs persistent state across restarts.
 
-1. Build and push the image to a registry RunPod can pull from:
+1. Use the prebuilt image or build and push your own.
+
+   Tagged releases publish multi-arch (`amd64`/`arm64`) images to GHCR:
+
+   ```text
+   ghcr.io/<owner>/<repository>:latest
+   ```
+
+   Version tags such as `v1.2.0` also publish `1.2.0` and `1.2` tags. Use that
+   image directly in RunPod once available, or build and push a custom image:
 
    ```bash
    docker build -t <registry-user>/misskey-booru-bot:latest .
@@ -216,6 +225,12 @@ Container defaults are `/config/settings.yml` and `/data/state.json`. Set
   credentials before output.
 - Docker mounts the project read-only at `/config` only to read
   `settings.yml`; secrets are not copied into the built image.
+- Report security issues privately as described in [SECURITY.md](SECURITY.md).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local test/lint setup and pull
+request guidelines.
 
 ## License
 

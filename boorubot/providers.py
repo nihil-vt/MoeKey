@@ -42,9 +42,11 @@ def http_json_get(url, params, retries=MAX_RETRIES, headers=None):
             last_error = e
             if attempt >= retries:
                 raise
-            delay = min(MAX_BACKOFF, BACKOFF_BASE * (2 ** attempt))
+            delay = min(MAX_BACKOFF, BACKOFF_BASE * (2**attempt))
             delay += random.uniform(0, 1)
-            log.warning("Request failed (%s); retrying in %.1fs", type(e).__name__, delay)
+            log.warning(
+                "Request failed (%s); retrying in %.1fs", type(e).__name__, delay
+            )
             time.sleep(delay)
             continue
 
@@ -56,8 +58,12 @@ def http_json_get(url, params, retries=MAX_RETRIES, headers=None):
                 resp.raise_for_status()
             delay = _retry_after_seconds(resp)
             if delay is None:
-                delay = min(MAX_BACKOFF, BACKOFF_BASE * (2 ** attempt)) + random.uniform(0, 1)
-            log.warning("HTTP %d from booru; retrying in %.1fs", resp.status_code, delay)
+                delay = min(MAX_BACKOFF, BACKOFF_BASE * (2**attempt)) + random.uniform(
+                    0, 1
+                )
+            log.warning(
+                "HTTP %d from booru; retrying in %.1fs", resp.status_code, delay
+            )
             time.sleep(delay)
             continue
 
@@ -254,9 +260,7 @@ class DanbooruProvider:
                 continue
             if not post.get("file_url"):
                 continue
-            normalized = _normalize_post(
-                self.name, post, rating_map=self.rating_map
-            )
+            normalized = _normalize_post(self.name, post, rating_map=self.rating_map)
             posts.append(normalized)
         return posts
 
@@ -273,14 +277,17 @@ class DanbooruProvider:
             counts = count_data.get("counts") if isinstance(count_data, dict) else None
             if isinstance(counts, dict):
                 count = int(counts.get("posts") or 0)
-        except (GelbooruAPIError, requests.exceptions.RequestException, ValueError, TypeError) as e:
+        except (
+            GelbooruAPIError,
+            requests.exceptions.RequestException,
+            ValueError,
+            TypeError,
+        ) as e:
             log.warning("Danbooru count request failed (%s); using page 0", e)
 
         page = 0
         if count and count > PAGE_SIZE:
-            last_page = min(
-                max(0, (count - 1) // PAGE_SIZE), DANBOORU_MAX_PAGE
-            )
+            last_page = min(max(0, (count - 1) // PAGE_SIZE), DANBOORU_MAX_PAGE)
             page = random.randint(0, last_page)
 
         fetch_params = dict(params)
@@ -335,13 +342,9 @@ def choose_search(cfg):
 def fetch_posts(cfg):
     provider = make_provider(cfg)
     search = choose_search(cfg)
-    log.info(
-        "Fetching posts from %s (search: %s)...", provider.name, search["name"]
-    )
+    log.info("Fetching posts from %s (search: %s)...", provider.name, search["name"])
     posts = provider.fetch(search)
-    max_download_mb = search.get(
-        "max_download_mb", cfg["booru"].get("max_download_mb")
-    )
+    max_download_mb = search.get("max_download_mb", cfg["booru"].get("max_download_mb"))
     for post in posts:
         post.setdefault("max_download_mb", max_download_mb)
     return posts

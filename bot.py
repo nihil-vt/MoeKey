@@ -164,7 +164,9 @@ def post_image(cfg, post, stored_file_id=None):
     alt_text = build_alt_text(post, posting_cfg)
     visibility = posting_cfg.get("visibility", DEFAULT_VISIBILITY)
     cw_map = posting_cfg.get("content_warning", {})
-    content_warning = _single_line(cw_map.get(rating) or "") if isinstance(cw_map, dict) else ""
+    content_warning = (
+        _single_line(cw_map.get(rating) or "") if isinstance(cw_map, dict) else ""
+    )
 
     file_id = stored_file_id
 
@@ -178,8 +180,12 @@ def post_image(cfg, post, stored_file_id=None):
         try:
             log.info("Uploading to Misskey with filename: %s", original_name)
             file_id = upload_to_misskey(
-                tmp_path, original_name, is_sensitive,
-                instance_url, token, comment=alt_text,
+                tmp_path,
+                original_name,
+                is_sensitive,
+                instance_url,
+                token,
+                comment=alt_text,
             )
             log.info("Uploaded as file: %s", file_id)
         finally:
@@ -190,8 +196,12 @@ def post_image(cfg, post, stored_file_id=None):
 
     try:
         result = post_to_misskey(
-            file_id, text, instance_url, token,
-            visibility=visibility, content_warning=content_warning,
+            file_id,
+            text,
+            instance_url,
+            token,
+            visibility=visibility,
+            content_warning=content_warning,
         )
     except MisskeyAPIError as e:
         stale = stored_file_id is not None and e.status_code == 400
@@ -243,7 +253,8 @@ def run_healthcheck():
         return 0
     log.error(
         "Heartbeat is stale (last cycle at %s, expected by %s)",
-        data.get("last_cycle_at"), next_check,
+        data.get("last_cycle_at"),
+        next_check,
     )
     return 1
 
@@ -261,7 +272,9 @@ def preview_cycle(cfg):
     content_warning = cw_map.get(rating, "") if isinstance(cw_map, dict) else ""
     log.info(
         "Dry run: %s post #%s — rating: %s; visibility: %s; content warning: %r",
-        chosen.get("provider", "gelbooru"), chosen.get("id"), rating,
+        chosen.get("provider", "gelbooru"),
+        chosen.get("id"),
+        rating,
         posting_cfg.get("visibility", DEFAULT_VISIBILITY),
         content_warning,
     )
@@ -283,12 +296,16 @@ def _log_summary(cfg):
     for search in booru["searches"]:
         log.info(
             "Search %s: tags=%s; rating=%s; weight=%s",
-            search["name"], ", ".join(search["tags"]),
-            ", ".join(search["rating"]), search["weight"],
+            search["name"],
+            ", ".join(search["tags"]),
+            ", ".join(search["rating"]),
+            search["weight"],
         )
     log.info("Interval: %s hour(s)", cfg["schedule"]["interval_hours"])
     log.info("Max download: %s MB", booru["max_download_mb"])
-    log.info("Visibility: %s", cfg.get("posting", {}).get("visibility", DEFAULT_VISIBILITY))
+    log.info(
+        "Visibility: %s", cfg.get("posting", {}).get("visibility", DEFAULT_VISIBILITY)
+    )
 
 
 def _config_stamp():
@@ -343,15 +360,14 @@ def run_cycle(cfg, posted_ids, file_ids):
         return False
 
     usable = [p for p in posts if p.get("id") is not None and p.get("file_url")]
-    chosen = next(
-        (p for p in usable if _post_key(p) not in posted_ids), None
-    )
+    chosen = next((p for p in usable if _post_key(p) not in posted_ids), None)
 
     if chosen is not None:
         post_id = _post_key(chosen)
         log.info(
             "Posting %s — rating: %s",
-            post_id, chosen.get("rating", "general"),
+            post_id,
+            chosen.get("rating", "general"),
         )
         note_id, file_id = post_image(cfg, chosen)
         posted_ids.add(post_id)

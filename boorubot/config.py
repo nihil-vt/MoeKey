@@ -58,8 +58,15 @@ DEFAULT_CAPTION_TEMPLATE = "Sauce: {source}\n{hashtags}"
 DEFAULT_ALT_TEXT_TEMPLATE = ""
 DEFAULT_MAX_HASHTAGS = 10
 DEFAULT_EXCLUDE_HASHTAGS = [
-    "highres", "absurdres", "commentary", "commentary_request",
-    "english_commentary", "solo", "1girl", "2girls", "multiple_girls",
+    "highres",
+    "absurdres",
+    "commentary",
+    "commentary_request",
+    "english_commentary",
+    "solo",
+    "1girl",
+    "2girls",
+    "multiple_girls",
 ]
 ALLOWED_TEMPLATE_FIELDS = {"source", "hashtags", "tags", "rating", "id"}
 HASHTAG_RE = re.compile(r"^\w+$", re.UNICODE)
@@ -220,8 +227,10 @@ def _validate_template(field_name, template):
 
 
 def _validate_tags(value, field_name):
-    if not isinstance(value, list) or not value or not all(
-        isinstance(t, str) and t.strip() for t in value
+    if (
+        not isinstance(value, list)
+        or not value
+        or not all(isinstance(t, str) and t.strip() for t in value)
     ):
         raise ConfigError(f"{field_name} must be a non-empty list of tag strings")
     if any(t.strip().lower() in {p.lower() for p in PLACEHOLDER_TAGS} for t in value):
@@ -241,8 +250,10 @@ def _validate_tag_list(value, field_name):
 
 
 def _validate_ratings(value, allowed, field_name):
-    if not isinstance(value, list) or not value or not all(
-        isinstance(r, str) for r in value
+    if (
+        not isinstance(value, list)
+        or not value
+        or not all(isinstance(r, str) for r in value)
     ):
         raise ConfigError(f"{field_name} must be a non-empty list of rating strings")
     unknown = set(value) - allowed
@@ -347,9 +358,7 @@ def validate_config(cfg):
         if name in seen_names:
             raise ConfigError(f"Duplicate search name in booru.searches: {name}")
         seen_names.add(name)
-        tags = _validate_tags(
-            search.get("tags"), f"booru.searches[{name}].tags"
-        )
+        tags = _validate_tags(search.get("tags"), f"booru.searches[{name}].tags")
         exclude_tags = _validate_tag_list(
             search.get("exclude_tags", default_exclude),
             f"booru.searches[{name}].exclude_tags",
@@ -363,14 +372,16 @@ def validate_config(cfg):
             search.get("weight", 1), f"booru.searches[{name}].weight"
         )
         normalized = dict(search)
-        normalized.update({
-            "name": name,
-            "tags": tags,
-            "exclude_tags": exclude_tags,
-            "rating": rating,
-            "weight": weight,
-            "max_download_mb": max_download_mb,
-        })
+        normalized.update(
+            {
+                "name": name,
+                "tags": tags,
+                "exclude_tags": exclude_tags,
+                "rating": rating,
+                "weight": weight,
+                "max_download_mb": max_download_mb,
+            }
+        )
         normalized_searches.append(normalized)
     booru["searches"] = normalized_searches
 
@@ -390,8 +401,7 @@ def validate_config(cfg):
     visibility = posting.get("visibility", DEFAULT_VISIBILITY)
     if visibility not in VALID_VISIBILITY:
         raise ConfigError(
-            "posting.visibility must be one of: "
-            + ", ".join(sorted(VALID_VISIBILITY))
+            "posting.visibility must be one of: " + ", ".join(sorted(VALID_VISIBILITY))
         )
 
     content_warning = posting.get("content_warning", {})
@@ -405,9 +415,7 @@ def validate_config(cfg):
         )
     for rating, value in content_warning.items():
         if value is not None and not isinstance(value, str):
-            raise ConfigError(
-                f"posting.content_warning.{rating} must be text or empty"
-            )
+            raise ConfigError(f"posting.content_warning.{rating} must be text or empty")
 
     _validate_template(
         "caption_template",
@@ -426,9 +434,7 @@ def validate_config(cfg):
     ):
         raise ConfigError("posting.max_hashtags must be an integer of 0 or more")
 
-    exclude_hashtags = posting.get(
-        "exclude_hashtags", DEFAULT_EXCLUDE_HASHTAGS
-    )
+    exclude_hashtags = posting.get("exclude_hashtags", DEFAULT_EXCLUDE_HASHTAGS)
     if not isinstance(exclude_hashtags, list) or not all(
         isinstance(t, str) for t in exclude_hashtags
     ):

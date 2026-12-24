@@ -36,7 +36,7 @@ class FakeResponse:
 
     def iter_content(self, chunk_size=1):
         for i in range(0, len(self.content), chunk_size):
-            yield self.content[i:i + chunk_size]
+            yield self.content[i : i + chunk_size]
 
     def close(self):
         pass
@@ -51,14 +51,16 @@ def cfg(**overrides):
             "exclude_tags": [],
             "rating": ["general", "sensitive", "questionable", "explicit"],
             "max_download_mb": 25,
-            "searches": [{
-                "name": "default",
-                "tags": ["araga_kiwi"],
-                "exclude_tags": [],
-                "rating": ["general", "sensitive", "questionable", "explicit"],
-                "weight": 1.0,
-                "max_download_mb": 25,
-            }],
+            "searches": [
+                {
+                    "name": "default",
+                    "tags": ["araga_kiwi"],
+                    "exclude_tags": [],
+                    "rating": ["general", "sensitive", "questionable", "explicit"],
+                    "weight": 1.0,
+                    "max_download_mb": 25,
+                }
+            ],
         },
         "misskey": {"instance_url": "https://example.test", "token": "t"},
         "schedule": {"interval_hours": 1, "repost_when_empty": True},
@@ -110,7 +112,8 @@ def single_search_cfg(**search_overrides):
 
 def test_html_200_raises_api_error(monkeypatch):
     monkeypatch.setattr(
-        bot.requests, "get",
+        bot.requests,
+        "get",
         lambda *a, **k: FakeResponse(
             body=b"Too deep! Pull it back some.",
             headers={"Content-Type": "text/html"},
@@ -122,15 +125,21 @@ def test_html_200_raises_api_error(monkeypatch):
 
 def test_null_attributes_yields_empty_posts(monkeypatch):
     monkeypatch.setattr(
-        bot.requests, "get",
+        bot.requests,
+        "get",
         lambda *a, **k: FakeResponse(json_data={"@attributes": None, "post": None}),
     )
     assert bot.fetch_posts(cfg()) == []
 
 
 def test_post_dict_is_normalized(monkeypatch):
-    payload = {"@attributes": {"count": 1}, "post": {"id": 1, "file_url": "x", "rating": "general"}}
-    monkeypatch.setattr(bot.requests, "get", lambda *a, **k: FakeResponse(json_data=payload))
+    payload = {
+        "@attributes": {"count": 1},
+        "post": {"id": 1, "file_url": "x", "rating": "general"},
+    }
+    monkeypatch.setattr(
+        bot.requests, "get", lambda *a, **k: FakeResponse(json_data=payload)
+    )
     posts = bot.fetch_posts(cfg())
     assert len(posts) == 1 and posts[0]["id"] == "1"
 
@@ -141,11 +150,15 @@ def test_bad_random_page_falls_back_to_first(monkeypatch):
     def fake_get(url, params=None, **k):
         calls.append(params)
         if params and "pid" in params:
-            return FakeResponse(body=b"Too deep!", headers={"Content-Type": "text/html"})
-        return FakeResponse(json_data={
-            "@attributes": {"count": 500},
-            "post": [{"id": 7, "file_url": "u", "rating": "general"}],
-        })
+            return FakeResponse(
+                body=b"Too deep!", headers={"Content-Type": "text/html"}
+            )
+        return FakeResponse(
+            json_data={
+                "@attributes": {"count": 500},
+                "post": [{"id": 7, "file_url": "u", "rating": "general"}],
+            }
+        )
 
     monkeypatch.setattr(bot.requests, "get", fake_get)
     monkeypatch.setattr(bot.random, "randint", lambda a, b: min(2, b))
@@ -159,10 +172,12 @@ def test_random_page_capped_by_gelbooru_pid_limit(monkeypatch):
 
     def fake_get(url, params=None, **k):
         calls.append(params)
-        return FakeResponse(json_data={
-            "@attributes": {"count": 100000},
-            "post": [{"id": 1, "file_url": "u", "rating": "general"}],
-        })
+        return FakeResponse(
+            json_data={
+                "@attributes": {"count": 100000},
+                "post": [{"id": 1, "file_url": "u", "rating": "general"}],
+            }
+        )
 
     monkeypatch.setattr(bot.requests, "get", fake_get)
     monkeypatch.setattr(bot.random, "randint", lambda a, b: b)
@@ -202,7 +217,9 @@ def test_rating_filter(monkeypatch):
             {"id": 2, "file_url": "b", "rating": "explicit"},
         ],
     }
-    monkeypatch.setattr(bot.requests, "get", lambda *a, **k: FakeResponse(json_data=payload))
+    monkeypatch.setattr(
+        bot.requests, "get", lambda *a, **k: FakeResponse(json_data=payload)
+    )
     posts = bot.fetch_posts(single_search_cfg(rating=["general"]))
     assert [p["id"] for p in posts] == ["1"]
 
@@ -236,9 +253,7 @@ def test_load_config_missing_file_gives_setup_hint(tmp_path):
         (("booru", "gelbooru", "user_id"), "YOUR_USER_ID_HERE"),
     ],
 )
-def test_load_config_rejects_placeholder_fields(
-    tmp_path, path, placeholder
-):
+def test_load_config_rejects_placeholder_fields(tmp_path, path, placeholder):
     data = settings_data()
     target = data
     for key in path[:-1]:
@@ -292,9 +307,7 @@ def test_validate_config_rejects_example_values():
     assert "your_tag_here" in str(exc.value)
 
     with pytest.raises(bot.ConfigError) as exc:
-        bot.validate_config(
-            cfg(misskey={"instance_url": bot.EXAMPLE_INSTANCE_URL})
-        )
+        bot.validate_config(cfg(misskey={"instance_url": bot.EXAMPLE_INSTANCE_URL}))
     assert "misskey.instance_url" in str(exc.value)
 
 
@@ -316,9 +329,7 @@ def test_validate_config_rejects_bad_posting_settings():
     assert "unknown rating" in str(exc.value)
 
 
-def test_check_command_prints_summary_without_posting(
-    tmp_path, monkeypatch, caplog
-):
+def test_check_command_prints_summary_without_posting(tmp_path, monkeypatch, caplog):
     caplog.set_level(logging.INFO)
     token = "test-check-token-unique-456"
     data = settings_data(misskey={"token": token})
@@ -350,8 +361,13 @@ def test_redacting_formatter_scrubs_secret():
     secret = "super-secret-token-123"
     bot.register_secret(secret)
     record = logging.LogRecord(
-        "bot", logging.ERROR, __file__, 1,
-        "request failed: %s", (f"https://x?api_key={secret}",), None,
+        "bot",
+        logging.ERROR,
+        __file__,
+        1,
+        "request failed: %s",
+        (f"https://x?api_key={secret}",),
+        None,
     )
     output = bot.RedactingFormatter("%(message)s").format(record)
     assert secret not in output
@@ -360,7 +376,8 @@ def test_redacting_formatter_scrubs_secret():
 
 def test_misskey_error_payload_raises_api_error(monkeypatch):
     monkeypatch.setattr(
-        bot.requests, "post",
+        bot.requests,
+        "post",
         lambda *a, **k: FakeResponse(
             status=400,
             json_data={"error": {"code": "NO_SUCH_FILE", "message": "No such file"}},
@@ -375,7 +392,8 @@ def test_misskey_error_payload_raises_api_error(monkeypatch):
 
 def test_misskey_post_requires_created_note(monkeypatch):
     monkeypatch.setattr(
-        bot.requests, "post",
+        bot.requests,
+        "post",
         lambda *a, **k: FakeResponse(json_data={"createdNote": {}}),
     )
     with pytest.raises(bot.MisskeyAPIError):
@@ -398,10 +416,14 @@ def test_state_roundtrip_atomic(tmp_path, monkeypatch):
 
 def test_load_state_migrates_legacy_integer_ids(tmp_path, monkeypatch):
     state = tmp_path / "state.json"
-    state.write_text(json.dumps({
-        "posted_ids": [1, "2", None, "danbooru:42"],
-        "file_ids": {1: "f", "danbooru:42": "g"},
-    }))
+    state.write_text(
+        json.dumps(
+            {
+                "posted_ids": [1, "2", None, "danbooru:42"],
+                "file_ids": {1: "f", "danbooru:42": "g"},
+            }
+        )
+    )
     monkeypatch.setattr(bot, "STATE_PATH", state)
     assert bot.load_state() == (
         {"gelbooru:1", "gelbooru:2", "danbooru:42"},
@@ -451,12 +473,16 @@ def test_invalid_post_entries_are_skipped(monkeypatch):
             {"id": 2, "file_url": "b", "rating": "general"},
         ],
     }
-    monkeypatch.setattr(bot.requests, "get", lambda *a, **k: FakeResponse(json_data=payload))
+    monkeypatch.setattr(
+        bot.requests, "get", lambda *a, **k: FakeResponse(json_data=payload)
+    )
     monkeypatch.setattr(
         bot, "download_image", lambda url, **k: ("/tmp/fake.jpg", "fake.jpg")
     )
     monkeypatch.setattr(bot, "upload_to_misskey", lambda *a, **k: "fid")
-    monkeypatch.setattr(bot, "post_to_misskey", lambda *a, **k: {"createdNote": {"id": "n"}})
+    monkeypatch.setattr(
+        bot, "post_to_misskey", lambda *a, **k: {"createdNote": {"id": "n"}}
+    )
     monkeypatch.setattr(bot.Path, "exists", lambda self: False)
     monkeypatch.setattr(bot, "save_state", lambda *a, **k: None)
     posted_ids, file_ids = set(), {}
@@ -467,9 +493,11 @@ def test_invalid_post_entries_are_skipped(monkeypatch):
 
 def test_download_rejects_non_media_content_type(monkeypatch):
     monkeypatch.setattr(
-        bot.requests, "get",
+        bot.requests,
+        "get",
         lambda *a, **k: FakeResponse(
-            status=200, body=b"<html>error</html>",
+            status=200,
+            body=b"<html>error</html>",
             headers={"Content-Type": "text/html; charset=utf-8"},
         ),
     )
@@ -479,9 +507,11 @@ def test_download_rejects_non_media_content_type(monkeypatch):
 
 def test_download_rejects_oversized_body(monkeypatch):
     monkeypatch.setattr(
-        bot.requests, "get",
+        bot.requests,
+        "get",
         lambda *a, **k: FakeResponse(
-            status=200, body=b"x" * 100,
+            status=200,
+            body=b"x" * 100,
             headers={"Content-Type": "image/jpeg"},
         ),
     )
@@ -498,7 +528,9 @@ def test_post_image_passes_configured_download_limit(monkeypatch):
 
     monkeypatch.setattr(bot, "download_image", fake_download)
     monkeypatch.setattr(bot, "upload_to_misskey", lambda *a, **k: "fid")
-    monkeypatch.setattr(bot, "post_to_misskey", lambda *a, **k: {"createdNote": {"id": "nid"}})
+    monkeypatch.setattr(
+        bot, "post_to_misskey", lambda *a, **k: {"createdNote": {"id": "nid"}}
+    )
     monkeypatch.setattr(bot.Path, "exists", lambda self: False)
     note_id, file_id = bot.post_image(
         cfg(booru={"max_download_mb": 2}),
@@ -527,9 +559,7 @@ def test_animated_and_transparent_images_not_converted(tmp_path):
 
     gif = tmp_path / "anim.gif"
     frames = [Image.new("RGB", (20, 20), "red"), Image.new("RGB", (20, 20), "blue")]
-    frames[0].save(
-        gif, save_all=True, append_images=frames[1:], duration=50, loop=0
-    )
+    frames[0].save(gif, save_all=True, append_images=frames[1:], duration=50, loop=0)
     path, converted = bot._compress_large_image(gif, max_dimension=10)
     assert converted is False
     assert path == gif
@@ -598,11 +628,13 @@ def test_post_image_uses_posting_controls(monkeypatch):
     monkeypatch.setattr(bot, "upload_to_misskey", fake_upload)
     monkeypatch.setattr(bot, "post_to_misskey", fake_post)
     monkeypatch.setattr(bot.Path, "exists", lambda self: False)
-    config = cfg(posting={
-        "visibility": "home",
-        "content_warning": {"explicit": "18+"},
-        "alt_text_template": "alt: {tags}",
-    })
+    config = cfg(
+        posting={
+            "visibility": "home",
+            "content_warning": {"explicit": "18+"},
+            "alt_text_template": "alt: {tags}",
+        }
+    )
     post = {
         "id": "1",
         "file_url": "https://example.test/a.jpg",
@@ -638,29 +670,35 @@ def test_misskey_note_retries_transient_500(monkeypatch):
     assert len(slept) == 1
 
 
-def test_dry_run_does_not_post_or_save(
-    tmp_path, monkeypatch, caplog
-):
+def test_dry_run_does_not_post_or_save(tmp_path, monkeypatch, caplog):
     caplog.set_level(logging.INFO)
     settings_file = tmp_path / "settings.yml"
     settings_file.write_text(yaml.safe_dump(settings_data()))
     monkeypatch.setattr(bot, "SETTINGS_PATH", settings_file)
     monkeypatch.setattr(bot, "STATE_PATH", tmp_path / "state" / "state.json")
     monkeypatch.setattr(
-        bot, "fetch_posts",
-        lambda config: [{
-            "id": "9",
-            "file_url": "https://example.test/a.jpg",
-            "rating": "explicit",
-            "source": "https://src.test/9",
-            "tags": "solo tag_one",
-        }],
+        bot,
+        "fetch_posts",
+        lambda config: [
+            {
+                "id": "9",
+                "file_url": "https://example.test/a.jpg",
+                "rating": "explicit",
+                "source": "https://src.test/9",
+                "tags": "solo tag_one",
+            }
+        ],
     )
 
     def fail(*args, **kwargs):
         raise AssertionError("dry run must not download, upload, post, or save")
 
-    for name in ("download_image", "upload_to_misskey", "post_to_misskey", "save_state"):
+    for name in (
+        "download_image",
+        "upload_to_misskey",
+        "post_to_misskey",
+        "save_state",
+    ):
         monkeypatch.setattr(bot, name, fail)
     monkeypatch.setattr(bot.sys, "argv", ["bot.py", "--dry-run"])
     assert bot.main() == 0
@@ -675,7 +713,8 @@ def test_healthcheck_uses_heartbeat_deadline(tmp_path, monkeypatch):
     bot.write_heartbeat(60, status="ok")
     assert bot.run_healthcheck() == 0
     monkeypatch.setattr(
-        bot.time, "time",
+        bot.time,
+        "time",
         lambda: 1000.0 + 60 + bot.HEALTHCHECK_GRACE_SECONDS + 1,
     )
     assert bot.run_healthcheck() == 1
@@ -773,14 +812,20 @@ def test_validate_config_rejects_bad_search_settings():
     assert "weight" in str(exc.value)
 
     with pytest.raises(bot.ConfigError) as exc:
-        bot.validate_config(cfg(booru={
-            "provider": "safebooru",
-            "searches": [{
-                "name": "default",
-                "tags": ["cat"],
-                "rating": ["sensitive"],
-            }],
-        }))
+        bot.validate_config(
+            cfg(
+                booru={
+                    "provider": "safebooru",
+                    "searches": [
+                        {
+                            "name": "default",
+                            "tags": ["cat"],
+                            "rating": ["sensitive"],
+                        }
+                    ],
+                }
+            )
+        )
     assert "Allowed for this provider" in str(exc.value)
 
 
@@ -821,29 +866,37 @@ def test_safebooru_provider_uses_no_credentials(monkeypatch):
 
     def fake_get(url, params=None, **kwargs):
         calls.append((url, params))
-        return FakeResponse(json_data={
-            "@attributes": {"count": 1},
-            "post": [{
-                "id": 55,
-                "file_url": "https://img.test/55.jpg",
-                "source": "https://src.test/55",
-                "tags": "cat",
-                "rating": "general",
-            }],
-        })
+        return FakeResponse(
+            json_data={
+                "@attributes": {"count": 1},
+                "post": [
+                    {
+                        "id": 55,
+                        "file_url": "https://img.test/55.jpg",
+                        "source": "https://src.test/55",
+                        "tags": "cat",
+                        "rating": "general",
+                    }
+                ],
+            }
+        )
 
     monkeypatch.setattr(bot.requests, "get", fake_get)
-    config = cfg(booru={
-        "provider": "safebooru",
-        "searches": [{
-            "name": "safe",
-            "tags": ["cat"],
-            "exclude_tags": [],
-            "rating": ["general"],
-            "weight": 1.0,
-            "max_download_mb": 25,
-        }],
-    })
+    config = cfg(
+        booru={
+            "provider": "safebooru",
+            "searches": [
+                {
+                    "name": "safe",
+                    "tags": ["cat"],
+                    "exclude_tags": [],
+                    "rating": ["general"],
+                    "weight": 1.0,
+                    "max_download_mb": 25,
+                }
+            ],
+        }
+    )
     posts = bot.fetch_posts(config)
     assert len(posts) == 1
     assert posts[0]["provider"] == "safebooru"
@@ -861,22 +914,24 @@ def test_danbooru_provider_fetches_random_page_and_maps_ratings(monkeypatch):
         calls.append((url, params, kwargs.get("headers")))
         if url.endswith("/counts/posts.json"):
             return FakeResponse(json_data={"counts": {"posts": 250}})
-        return FakeResponse(json_data=[
-            {
-                "id": 101,
-                "file_url": "https://img.test/101.jpg",
-                "source": "https://src.test/101",
-                "tag_string": "cat blue_sky",
-                "rating": "g",
-            },
-            {
-                "id": 102,
-                "file_url": "https://img.test/102.jpg",
-                "source": "",
-                "tag_string": "cat nsfw",
-                "rating": "e",
-            },
-        ])
+        return FakeResponse(
+            json_data=[
+                {
+                    "id": 101,
+                    "file_url": "https://img.test/101.jpg",
+                    "source": "https://src.test/101",
+                    "tag_string": "cat blue_sky",
+                    "rating": "g",
+                },
+                {
+                    "id": 102,
+                    "file_url": "https://img.test/102.jpg",
+                    "source": "",
+                    "tag_string": "cat nsfw",
+                    "rating": "e",
+                },
+            ]
+        )
 
     monkeypatch.setattr(bot.requests, "get", fake_get)
     monkeypatch.setattr(bot.random, "randint", lambda a, b: b)
@@ -922,12 +977,14 @@ def test_danbooru_provider_sends_auth_when_configured(monkeypatch):
 
     monkeypatch.setattr(bot.requests, "get", fake_get)
     provider = bot.DanbooruProvider(username="alice", api_key="secret-key")
-    provider.fetch({
-        "name": "cats",
-        "tags": ["cat"],
-        "exclude_tags": [],
-        "rating": ["general", "sensitive", "questionable", "explicit"],
-    })
+    provider.fetch(
+        {
+            "name": "cats",
+            "tags": ["cat"],
+            "exclude_tags": [],
+            "rating": ["general", "sensitive", "questionable", "explicit"],
+        }
+    )
     assert calls[0]["login"] == "alice"
     assert calls[0]["api_key"] == "secret-key"
     assert calls[1]["login"] == "alice"
@@ -935,28 +992,36 @@ def test_danbooru_provider_sends_auth_when_configured(monkeypatch):
 
 def test_fetch_posts_passes_search_download_limit(monkeypatch):
     def fake_get(url, params=None, **kwargs):
-        return FakeResponse(json_data={
-            "@attributes": {"count": 1},
-            "post": [{
-                "id": 7,
-                "file_url": "https://img.test/7.jpg",
-                "source": "https://src.test/7",
-                "tags": "cat",
-                "rating": "general",
-            }],
-        })
+        return FakeResponse(
+            json_data={
+                "@attributes": {"count": 1},
+                "post": [
+                    {
+                        "id": 7,
+                        "file_url": "https://img.test/7.jpg",
+                        "source": "https://src.test/7",
+                        "tags": "cat",
+                        "rating": "general",
+                    }
+                ],
+            }
+        )
 
     monkeypatch.setattr(bot.requests, "get", fake_get)
-    config = cfg(booru={
-        "max_download_mb": 20,
-        "searches": [{
-            "name": "limited",
-            "tags": ["cat"],
-            "exclude_tags": [],
-            "rating": ["general"],
-            "weight": 1.0,
-            "max_download_mb": 5,
-        }],
-    })
+    config = cfg(
+        booru={
+            "max_download_mb": 20,
+            "searches": [
+                {
+                    "name": "limited",
+                    "tags": ["cat"],
+                    "exclude_tags": [],
+                    "rating": ["general"],
+                    "weight": 1.0,
+                    "max_download_mb": 5,
+                }
+            ],
+        }
+    )
     posts = bot.fetch_posts(config)
     assert posts[0]["max_download_mb"] == 5

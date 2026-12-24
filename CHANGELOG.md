@@ -1,0 +1,40 @@
+# Changelog
+
+All notable changes to this project will be documented in this file. The
+format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+
+- Single self-documenting `settings.yml` file with inline explanations and
+  placeholder validation; Docker Compose and RunPod Pod deployment instructions.
+- Unified `booru:` settings with weighted search presets, inherited defaults,
+  and per-search overrides.
+- Gelbooru, Danbooru (optional credentials), and Safebooru providers with a
+  normalized post format and provider-scoped state keys.
+- Posting controls: visibility, per-rating content warnings, caption templates,
+  hashtag limits/exclusions, and optional drive-file alt text.
+- Operations commands: `--dry-run`, `--healthcheck`, automatic live settings
+  reload (plus `SIGHUP`), atomic heartbeat file, and Docker `HEALTHCHECK`.
+- Misskey request retries with backoff and `Retry-After` support.
+- GHCR multi-arch image publishing workflow, Dependabot, dependency auditing,
+  coverage reporting, contribution/security guides, and issue/PR templates.
+
+### Changed
+
+- Replaced the split `data/config.yml` + `data/.env` layout and local Python
+  runtime instructions with a Docker-only workflow and named state volume.
+- Replaced `gelbooru:` top-level settings with `booru:` (`provider`,
+  credentials, defaults, and `searches`). Legacy numeric state IDs migrate to
+  `gelbooru:<id>` automatically.
+- Pinned Python dependencies to tested versions and formatted the codebase
+  with `ruff format`.
+
+### Fixed
+
+- Secrets are scrubbed from all log output and heartbeat error fields.
+- Misskey uploads validate response JSON/errors and no longer drop animated
+  GIFs or transparency during image processing.
+- Downloads are size-limited and content-type checked; temp files are cleaned
+  up on failure.

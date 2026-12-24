@@ -18,6 +18,12 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt -r requirements-dev.txt
       - name: Lint
-        run: ruff check .
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Audit dependencies
+        # Pillow 13.0.0 is the latest release and has an ImageMath-only issue
+        # (CVE-2026-137940) with no fixed version yet; this bot does not use ImageMath.
+        run: pip-audit -r requirements.txt --ignore-vuln CVE-2026-137940
       - name: Test
-        run: pytest -q
+        run: pytest --cov=bot --cov=boorubot --cov-report=term-missing

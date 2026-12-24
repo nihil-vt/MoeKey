@@ -82,7 +82,9 @@ def _write_response_to_temp(resp, url, max_bytes):
     return tmp_path, filename, ext
 
 
-def _compress_large_image(path, max_dimension=MAX_IMAGE_DIMENSION, quality=JPEG_QUALITY):
+def _compress_large_image(
+    path, max_dimension=MAX_IMAGE_DIMENSION, quality=JPEG_QUALITY
+):
     """Convert only oversized static RGB/L images to a resized JPEG.
 
     Animated images, images with transparency/alpha or palette modes, and
@@ -111,7 +113,10 @@ def _compress_large_image(path, max_dimension=MAX_IMAGE_DIMENSION, quality=JPEG_
         raise
     log.info(
         "Resized %dx%d → %dx%d",
-        original[0], original[1], converted.size[0], converted.size[1],
+        original[0],
+        original[1],
+        converted.size[0],
+        converted.size[1],
     )
     return converted_path, True
 
@@ -124,7 +129,9 @@ def download_image(url, max_bytes=DEFAULT_MAX_DOWNLOAD_MB * 1024 * 1024):
     resp = requests.get(url, headers=headers, timeout=60, stream=True)
     try:
         resp.raise_for_status()
-        content_type = resp.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        content_type = (
+            resp.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        )
         if content_type and not content_type.startswith(("image/", "video/")):
             raise MediaError(f"Unexpected media Content-Type: {content_type!r}")
         declared = resp.headers.get("Content-Length")
@@ -156,7 +163,9 @@ def download_image(url, max_bytes=DEFAULT_MAX_DOWNLOAD_MB * 1024 * 1024):
                     tmp_path.unlink(missing_ok=True)
                     tmp_path = converted_path
                     filename = str(Path(filename).with_suffix(".jpg"))
-                    log.info("Compressed image to %dKB", tmp_path.stat().st_size // 1024)
+                    log.info(
+                        "Compressed image to %dKB", tmp_path.stat().st_size // 1024
+                    )
 
     return str(tmp_path), filename
 
@@ -199,11 +208,13 @@ def _retry_request(action, request_fn, retries=MAX_RETRIES):
             last_error = e
             if attempt >= retries:
                 raise
-            delay = min(MAX_BACKOFF, BACKOFF_BASE * (2 ** attempt))
+            delay = min(MAX_BACKOFF, BACKOFF_BASE * (2**attempt))
             delay += random.uniform(0, 1)
             log.warning(
                 "Misskey %s request failed (%s); retrying in %.1fs",
-                action, type(e).__name__, delay,
+                action,
+                type(e).__name__,
+                delay,
             )
             time.sleep(delay)
             continue
@@ -216,11 +227,13 @@ def _retry_request(action, request_fn, retries=MAX_RETRIES):
                 return resp
             delay = _retry_after_seconds(resp)
             if delay is None:
-                delay = min(MAX_BACKOFF, BACKOFF_BASE * (2 ** attempt))
+                delay = min(MAX_BACKOFF, BACKOFF_BASE * (2**attempt))
                 delay += random.uniform(0, 1)
             log.warning(
                 "Misskey %s returned HTTP %d; retrying in %.1fs",
-                action, resp.status_code, delay,
+                action,
+                resp.status_code,
+                delay,
             )
             time.sleep(delay)
             continue
@@ -257,8 +270,13 @@ def upload_to_misskey(
 
 
 def post_to_misskey(
-    file_id, text, instance_url, token,
-    *, visibility=DEFAULT_VISIBILITY, content_warning="",
+    file_id,
+    text,
+    instance_url,
+    token,
+    *,
+    visibility=DEFAULT_VISIBILITY,
+    content_warning="",
 ):
     url = f"{instance_url.rstrip('/')}/api/notes/create"
     payload = {
@@ -287,9 +305,7 @@ def _single_line(value):
         return ""
     if not isinstance(value, str):
         value = str(value)
-    cleaned = "".join(
-        ch if ord(ch) >= 32 and ord(ch) != 127 else " " for ch in value
-    )
+    cleaned = "".join(ch if ord(ch) >= 32 and ord(ch) != 127 else " " for ch in value)
     return " ".join(cleaned.split())
 
 
@@ -307,8 +323,7 @@ def _template_values(post, posting_cfg):
         for t in posting_cfg.get("exclude_hashtags", DEFAULT_EXCLUDE_HASHTAGS)
     }
     tag_list = [
-        t for t in candidates
-        if t.lower() not in exclude and HASHTAG_RE.fullmatch(t)
+        t for t in candidates if t.lower() not in exclude and HASHTAG_RE.fullmatch(t)
     ]
     max_hashtags = posting_cfg.get("max_hashtags", DEFAULT_MAX_HASHTAGS)
     hashtags = " ".join(f"#{t}" for t in tag_list[:max_hashtags])
