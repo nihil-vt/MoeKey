@@ -15,7 +15,10 @@ from boorubot.config import (
     DEFAULT_CAPTION_TEMPLATE,
     DEFAULT_CONTENT_WARNINGS,
     DEFAULT_EXCLUDE_HASHTAGS,
+    DEFAULT_JPEG_QUALITY,
+    DEFAULT_MAX_DIMENSION,
     DEFAULT_MAX_DOWNLOAD_MB,
+    DEFAULT_MAX_FILE_MB,
     DEFAULT_MAX_HASHTAGS,
     DEFAULT_VISIBILITY,
     EXAMPLE_INSTANCE_URL,
@@ -42,7 +45,7 @@ from boorubot.posting import (
     MediaError,
     MediaTooLargeError,
     MisskeyAPIError,
-    _compress_large_image,
+    _process_image,
     _retry_request,
     _single_line,
     build_alt_text,
@@ -80,7 +83,10 @@ __all__ = [
     "DEFAULT_CAPTION_TEMPLATE",
     "DEFAULT_CONTENT_WARNINGS",
     "DEFAULT_EXCLUDE_HASHTAGS",
+    "DEFAULT_JPEG_QUALITY",
+    "DEFAULT_MAX_DIMENSION",
     "DEFAULT_MAX_DOWNLOAD_MB",
+    "DEFAULT_MAX_FILE_MB",
     "DEFAULT_MAX_HASHTAGS",
     "DEFAULT_VISIBILITY",
     "EXAMPLE_INSTANCE_URL",
@@ -109,7 +115,7 @@ __all__ = [
     "MisskeyAPIError",
     "RedactingFormatter",
     "SafebooruProvider",
-    "_compress_large_image",
+    "_process_image",
     "_retry_request",
     "_single_line",
     "build_alt_text",
@@ -170,13 +176,10 @@ def post_image(cfg, post, stored_file_id=None):
 
     file_id = stored_file_id
 
-    max_mb = post.get(
-        "max_download_mb",
-        cfg.get("booru", {}).get("max_download_mb", DEFAULT_MAX_DOWNLOAD_MB),
-    )
-    max_bytes = int(float(max_mb) * 1024 * 1024)
     if file_id is None:
-        tmp_path, original_name = download_image(post["file_url"], max_bytes=max_bytes)
+        tmp_path, original_name = download_image(
+            post["file_url"], media_cfg=cfg.get("media", {})
+        )
         try:
             log.info("Uploading to Misskey with filename: %s", original_name)
             file_id = upload_to_misskey(
@@ -302,7 +305,13 @@ def _log_summary(cfg):
             search["weight"],
         )
     log.info("Interval: %s hour(s)", cfg["schedule"]["interval_hours"])
-    log.info("Max download: %s MB", booru["max_download_mb"])
+    media = cfg.get("media", {})
+    log.info(
+        "Media: max %s px; target %s MB; download ceiling %s MB",
+        media.get("max_dimension", DEFAULT_MAX_DIMENSION),
+        media.get("max_file_mb", DEFAULT_MAX_FILE_MB),
+        media.get("max_download_mb", DEFAULT_MAX_DOWNLOAD_MB),
+    )
     log.info(
         "Visibility: %s", cfg.get("posting", {}).get("visibility", DEFAULT_VISIBILITY)
     )

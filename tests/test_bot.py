@@ -1,5 +1,6 @@
 import json
 import logging
+import random
 import subprocess
 import sys
 from pathlib import Path
@@ -51,7 +52,6 @@ def cfg(**overrides):
             "danbooru": {"username": "", "api_key": ""},
             "exclude_tags": [],
             "rating": ["general", "sensitive", "questionable", "explicit"],
-            "max_download_mb": 25,
             "searches": [
                 {
                     "name": "default",
@@ -59,9 +59,14 @@ def cfg(**overrides):
                     "exclude_tags": [],
                     "rating": ["general", "sensitive", "questionable", "explicit"],
                     "weight": 1.0,
-                    "max_download_mb": 25,
                 }
             ],
+        },
+        "media": {
+            "max_dimension": bot.DEFAULT_MAX_DIMENSION,
+            "max_file_mb": bot.DEFAULT_MAX_FILE_MB,
+            "jpeg_quality": bot.DEFAULT_JPEG_QUALITY,
+            "max_download_mb": bot.DEFAULT_MAX_DOWNLOAD_MB,
         },
         "misskey": {"instance_url": "https://example.test", "token": "t"},
         "schedule": {"interval_hours": 1, "repost_when_empty": True},
@@ -94,7 +99,6 @@ def settings_data(**overrides):
             "danbooru": {"username": "", "api_key": ""},
             "exclude_tags": [],
             "rating": ["general"],
-            "max_download_mb": 25,
             "searches": [{"name": "default", "tags": ["araga_kiwi"]}],
         },
         "schedule": {"interval_hours": 1, "repost_when_empty": True},
@@ -270,7 +274,6 @@ def test_load_config_rejects_placeholder_fields(tmp_path, path, placeholder):
 def test_load_config_accepts_valid_settings_and_registers_secrets(tmp_path):
     token = "test-misskey-token-unique-987"
     data = settings_data(misskey={"token": token})
-    data["booru"].pop("max_download_mb")
     data["booru"].pop("rating")
     data["booru"].pop("exclude_tags")
     data["schedule"].pop("interval_hours")
@@ -284,7 +287,6 @@ def test_load_config_accepts_valid_settings_and_registers_secrets(tmp_path):
     assert loaded["misskey"]["token"] == token
     assert loaded["booru"]["gelbooru"]["api_key"] == "test-gelbooru-key-12345"
     assert loaded["booru"]["gelbooru"]["user_id"] == "987654"
-    assert loaded["booru"]["max_download_mb"] == bot.DEFAULT_MAX_DOWNLOAD_MB
     assert set(loaded["booru"]["rating"]) == bot.VALID_RATINGS
     assert loaded["booru"]["exclude_tags"] == []
     search = loaded["booru"]["searches"][0]
@@ -292,7 +294,10 @@ def test_load_config_accepts_valid_settings_and_registers_secrets(tmp_path):
     assert search["rating"] == sorted(bot.VALID_RATINGS)
     assert search["exclude_tags"] == []
     assert search["weight"] == 1.0
-    assert search["max_download_mb"] == bot.DEFAULT_MAX_DOWNLOAD_MB
+    assert loaded["media"]["max_dimension"] == bot.DEFAULT_MAX_DIMENSION
+    assert loaded["media"]["max_file_mb"] == bot.DEFAULT_MAX_FILE_MB
+    assert loaded["media"]["jpeg_quality"] == bot.DEFAULT_JPEG_QUALITY
+    assert loaded["media"]["max_download_mb"] == bot.DEFAULT_MAX_DOWNLOAD_MB
     assert loaded["schedule"]["interval_hours"] == 1
     assert loaded["schedule"]["repost_when_empty"] is True
     assert loaded["posting"]["visibility"] == "public"
@@ -300,6 +305,24 @@ def test_load_config_accepts_valid_settings_and_registers_secrets(tmp_path):
     assert loaded["posting"]["caption_template"] == bot.DEFAULT_CAPTION_TEMPLATE
     assert loaded["posting"]["max_hashtags"] == bot.DEFAULT_MAX_HASHTAGS
     assert token not in bot.redact(f"failed with token={token}")
+
+
+def test_validate_config_rejects_bad_media_settings():
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(cfg(booru={"max_download_mb": 25}))
+    assert "media.max_download_mb" in str(exc.value)
+
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(cfg(media={"max_dimension": 0}))
+    assert "max_dimension" in str(exc.value)
+
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(cfg(media={"jpeg_quality": 101}))
+    assert "jpeg_quality" in str(exc.value)
+
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(cfg(media={"max_file_mb": 10, "max_download_mb": 5}))
+    assert "max_download_mb" in str(exc.value)
 
 
 def test_validate_config_rejects_example_values():
@@ -362,6 +385,10 @@ def test_tracked_settings_has_expected_sections_and_blanks():
     assert settings["booru"]["danbooru"]["username"] == ""
     assert settings["booru"]["danbooru"]["api_key"] == ""
     assert settings["booru"]["searches"][0]["tags"] == []
+    assert settings["media"]["max_dimension"] == 1920
+    assert settings["media"]["max_file_mb"] == 8
+    assert settings["media"]["jpeg_quality"] == 85
+    assert settings["media"]["max_download_mb"] == 200
     with pytest.raises(bot.ConfigError) as exc:
         bot.load_config(settings_path)
     assert "misskey.token" in str(exc.value)
@@ -562,7 +589,7 @@ def test_download_rejects_non_media_content_type(monkeypatch):
         bot.download_image("https://example.test/file.jpg")
 
 
-def test_download_rejects_oversized_body(monkeypatch):
+def test_download_rejects_oversized_body_at_safety_ceiling(monkeypatch):
     monkeypatch.setattr(
         bot.requests,
         "get",
@@ -573,14 +600,53 @@ def test_download_rejects_oversized_body(monkeypatch):
         ),
     )
     with pytest.raises(bot.MediaTooLargeError):
-        bot.download_image("https://example.test/file.jpg", max_bytes=50)
+        bot.download_image(
+            "https://example.test/file.jpg",
+            media_cfg={"max_download_mb": 50 / (1024 * 1024)},
+        )
 
 
-def test_post_image_passes_configured_download_limit(monkeypatch):
+def test_download_image_compresses_and_updates_filename(monkeypatch):
+    pytest.importorskip("PIL")
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (40, 20), "red").save(buffer, "PNG")
+    monkeypatch.setattr(
+        bot.requests,
+        "get",
+        lambda *a, **k: FakeResponse(
+            status=200,
+            body=buffer.getvalue(),
+            headers={"Content-Type": "image/png"},
+        ),
+    )
+    path, name = bot.download_image(
+        "https://example.test/pic.png",
+        media_cfg={
+            "max_dimension": 10,
+            "max_file_mb": 1,
+            "jpeg_quality": 85,
+            "max_download_mb": 200,
+        },
+    )
+    try:
+        assert name == "pic.jpg"
+        assert path.endswith(".jpg")
+        with Image.open(path) as img:
+            assert img.format == "JPEG"
+            assert max(img.size) <= 10
+    finally:
+        Path(path).unlink(missing_ok=True)
+
+
+def test_post_image_passes_media_settings_to_download(monkeypatch):
     seen = {}
 
     def fake_download(url, **kwargs):
-        seen["max_bytes"] = kwargs["max_bytes"]
+        seen["media_cfg"] = kwargs["media_cfg"]
         return "/tmp/fake.jpg", "fake.jpg"
 
     monkeypatch.setattr(bot, "download_image", fake_download)
@@ -589,12 +655,13 @@ def test_post_image_passes_configured_download_limit(monkeypatch):
         bot, "post_to_misskey", lambda *a, **k: {"createdNote": {"id": "nid"}}
     )
     monkeypatch.setattr(bot.Path, "exists", lambda self: False)
+    config = cfg(media={"max_file_mb": 3, "max_download_mb": 50})
     note_id, file_id = bot.post_image(
-        cfg(booru={"max_download_mb": 2}),
+        config,
         {"id": "1", "file_url": "https://example.test/a.jpg", "rating": "general"},
     )
     assert (note_id, file_id) == ("nid", "fid")
-    assert seen["max_bytes"] == 2 * 1024 * 1024
+    assert seen["media_cfg"] == config["media"]
 
 
 def test_caption_sanitizes_source_and_tags():
@@ -610,38 +677,107 @@ def test_caption_sanitizes_source_and_tags():
     assert caption.count("\n") == 1
 
 
-def test_animated_and_transparent_images_not_converted(tmp_path):
+def test_process_image_leaves_small_image_untouched(tmp_path):
     pytest.importorskip("PIL")
     from PIL import Image
 
-    gif = tmp_path / "anim.gif"
-    frames = [Image.new("RGB", (20, 20), "red"), Image.new("RGB", (20, 20), "blue")]
-    frames[0].save(gif, save_all=True, append_images=frames[1:], duration=50, loop=0)
-    path, converted = bot._compress_large_image(gif, max_dimension=10)
-    assert converted is False
-    assert path == gif
-    assert gif.exists()
-
-    png = tmp_path / "alpha.png"
-    Image.new("RGBA", (20, 20), (255, 0, 0, 0)).save(png)
-    path, converted = bot._compress_large_image(png, max_dimension=10)
-    assert converted is False
-    assert path == png
-    assert png.exists()
+    original = tmp_path / "small.png"
+    Image.new("RGB", (10, 10), "red").save(original)
+    path, suffix, changed = bot._process_image(
+        original,
+        {"max_dimension": 20, "max_file_mb": 1, "jpeg_quality": 85},
+    )
+    assert (path, suffix, changed) == (original, None, False)
 
 
-def test_oversized_rgb_image_converted_to_jpeg(tmp_path):
+def test_process_image_resizes_and_compresses_static(tmp_path):
     pytest.importorskip("PIL")
     from PIL import Image
 
     original = tmp_path / "large.png"
-    Image.new("RGB", (40, 20), "red").save(original)
-    path, converted = bot._compress_large_image(original, max_dimension=10)
-    assert converted is True
+    Image.new("RGB", (400, 200), "red").save(original)
+    path, suffix, changed = bot._process_image(
+        original,
+        {"max_dimension": 100, "max_file_mb": 0.05, "jpeg_quality": 85},
+    )
+    assert changed is True
+    assert suffix == ".jpg"
     assert path != original
-    assert path.suffix == ".jpg"
+    assert path.stat().st_size <= int(0.05 * 1024 * 1024)
     with Image.open(path) as img:
         assert img.format == "JPEG"
+        assert max(img.size) <= 100
+
+
+def test_process_image_iteratively_shrinks_to_target(tmp_path):
+    pytest.importorskip("PIL")
+    from PIL import Image
+
+    original = tmp_path / "noise.png"
+    data = random.Random(123).randbytes(150 * 150 * 3)
+    Image.frombytes("RGB", (150, 150), data).save(original)
+    target_bytes = 4 * 1024
+    path, suffix, changed = bot._process_image(
+        original,
+        {
+            "max_dimension": 200,
+            "max_file_mb": target_bytes / (1024 * 1024),
+            "jpeg_quality": 90,
+        },
+    )
+    assert changed is True
+    assert suffix == ".jpg"
+    assert path.stat().st_size <= target_bytes
+    with Image.open(path) as img:
+        assert max(img.size) <= 150
+
+
+def test_process_image_preserves_transparency(tmp_path):
+    pytest.importorskip("PIL")
+    from PIL import Image
+
+    original = tmp_path / "alpha.png"
+    img = Image.new("RGBA", (40, 40), (255, 0, 0, 0))
+    img.putpixel((0, 0), (0, 255, 0, 128))
+    img.save(original)
+    path, suffix, changed = bot._process_image(
+        original,
+        {"max_dimension": 10, "max_file_mb": 1, "jpeg_quality": 85},
+    )
+    assert changed is True
+    assert suffix in (".webp", ".png")
+    with Image.open(path) as result:
+        assert "A" in result.getbands()
+        alpha = result.convert("RGBA").getchannel("A")
+        low, high = alpha.getextrema()
+        assert low == 0
+        assert high > 0
+
+
+def test_process_image_preserves_animation(tmp_path):
+    pytest.importorskip("PIL")
+    from PIL import Image, features
+
+    if not features.check("webp"):
+        pytest.skip("Pillow built without WebP animation support")
+    original = tmp_path / "anim.gif"
+    frames = [Image.new("RGB", (40, 40), "red"), Image.new("RGB", (40, 40), "blue")]
+    frames[0].save(
+        original,
+        save_all=True,
+        append_images=frames[1:],
+        duration=[50, 80],
+        loop=0,
+    )
+    path, suffix, changed = bot._process_image(
+        original,
+        {"max_dimension": 10, "max_file_mb": 1, "jpeg_quality": 85},
+    )
+    assert changed is True
+    assert suffix == ".webp"
+    with Image.open(path) as img:
+        assert getattr(img, "is_animated", False) is True
+        assert img.n_frames == 2
         assert max(img.size) <= 10
 
 
@@ -846,8 +982,6 @@ def test_validate_config_resolves_search_inheritance_and_overrides(tmp_path):
     assert second["exclude_tags"] == ["other_tag"]
     assert second["rating"] == ["explicit"]
     assert second["weight"] == 2.0
-    assert first["max_download_mb"] == 25
-    assert second["max_download_mb"] == 25
 
 
 def test_validate_config_rejects_bad_search_settings():
@@ -949,7 +1083,6 @@ def test_safebooru_provider_uses_no_credentials(monkeypatch):
                     "exclude_tags": [],
                     "rating": ["general"],
                     "weight": 1.0,
-                    "max_download_mb": 25,
                 }
             ],
         }
@@ -998,7 +1131,6 @@ def test_danbooru_provider_fetches_random_page_and_maps_ratings(monkeypatch):
         "exclude_tags": ["bad_tag"],
         "rating": ["general"],
         "weight": 1.0,
-        "max_download_mb": 25,
     }
     provider = bot.DanbooruProvider()
     posts = provider.fetch(search)
@@ -1047,7 +1179,7 @@ def test_danbooru_provider_sends_auth_when_configured(monkeypatch):
     assert calls[1]["login"] == "alice"
 
 
-def test_fetch_posts_passes_search_download_limit(monkeypatch):
+def test_fetch_posts_does_not_inject_download_limit(monkeypatch):
     def fake_get(url, params=None, **kwargs):
         return FakeResponse(
             json_data={
@@ -1065,20 +1197,5 @@ def test_fetch_posts_passes_search_download_limit(monkeypatch):
         )
 
     monkeypatch.setattr(bot.requests, "get", fake_get)
-    config = cfg(
-        booru={
-            "max_download_mb": 20,
-            "searches": [
-                {
-                    "name": "limited",
-                    "tags": ["cat"],
-                    "exclude_tags": [],
-                    "rating": ["general"],
-                    "weight": 1.0,
-                    "max_download_mb": 5,
-                }
-            ],
-        }
-    )
-    posts = bot.fetch_posts(config)
-    assert posts[0]["max_download_mb"] == 5
+    posts = bot.fetch_posts(cfg())
+    assert "max_download_mb" not in posts[0]

@@ -46,7 +46,10 @@ PROVIDER_RATINGS = {
     "danbooru": VALID_RATINGS,
     "safebooru": {"general"},
 }
-DEFAULT_MAX_DOWNLOAD_MB = 25
+DEFAULT_MAX_DIMENSION = 1920
+DEFAULT_MAX_FILE_MB = 8
+DEFAULT_JPEG_QUALITY = 85
+DEFAULT_MAX_DOWNLOAD_MB = 200
 VALID_VISIBILITY = {"public", "home", "followers"}
 DEFAULT_VISIBILITY = "public"
 DEFAULT_CONTENT_WARNINGS = {
@@ -127,6 +130,7 @@ def load_config(path=None):
 
     misskey = section("misskey")
     booru = section("booru")
+    media = section("media")
     schedule = section("schedule")
     posting = section("posting")
 
@@ -186,11 +190,14 @@ def load_config(path=None):
 
     if "exclude_tags" not in booru or booru["exclude_tags"] is None:
         booru["exclude_tags"] = []
-    if "max_download_mb" not in booru or booru["max_download_mb"] is None:
-        booru["max_download_mb"] = DEFAULT_MAX_DOWNLOAD_MB
     if "rating" not in booru or booru["rating"] is None:
         booru["rating"] = sorted(PROVIDER_RATINGS[provider])
     booru.setdefault("searches", [])
+
+    media.setdefault("max_dimension", DEFAULT_MAX_DIMENSION)
+    media.setdefault("max_file_mb", DEFAULT_MAX_FILE_MB)
+    media.setdefault("jpeg_quality", DEFAULT_JPEG_QUALITY)
+    media.setdefault("max_download_mb", DEFAULT_MAX_DOWNLOAD_MB)
 
     schedule.setdefault("interval_hours", 1)
     schedule.setdefault("repost_when_empty", True)
@@ -277,6 +284,12 @@ def _validate_positive_number(value, field_name):
     return number
 
 
+def _validate_positive_int(value, field_name):
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ConfigError(f"{field_name} must be a positive integer")
+    return value
+
+
 def validate_config(cfg):
     url = cfg["misskey"].get("instance_url", "")
     if not isinstance(url, str) or not url.strip():
@@ -340,13 +353,13 @@ def validate_config(cfg):
         allowed_ratings,
         "booru.rating",
     )
-    max_download_mb = _validate_positive_number(
-        booru.get("max_download_mb", DEFAULT_MAX_DOWNLOAD_MB),
-        "booru.max_download_mb",
-    )
+    if "max_download_mb" in booru:
+        raise ConfigError(
+            "booru.max_download_mb was replaced by media.max_download_mb "
+            "(download safety ceiling) and media.max_file_mb (compression target)"
+        )
     booru["exclude_tags"] = default_exclude
     booru["rating"] = default_rating
-    booru["max_download_mb"] = max_download_mb
 
     searches = booru.get("searches")
     if not isinstance(searches, list) or not searches:
@@ -384,11 +397,38 @@ def validate_config(cfg):
                 "exclude_tags": exclude_tags,
                 "rating": rating,
                 "weight": weight,
-                "max_download_mb": max_download_mb,
             }
         )
         normalized_searches.append(normalized)
     booru["searches"] = normalized_searches
+
+    media = cfg.setdefault("media", {})
+    if not isinstance(media, dict):
+        raise ConfigError("'media' must be a mapping")
+    media["max_dimension"] = _validate_positive_int(
+        media.get("max_dimension", DEFAULT_MAX_DIMENSION),
+        "media.max_dimension",
+    )
+    media["max_file_mb"] = _validate_positive_number(
+        media.get("max_file_mb", DEFAULT_MAX_FILE_MB),
+        "media.max_file_mb",
+    )
+    jpeg_quality = media.get("jpeg_quality", DEFAULT_JPEG_QUALITY)
+    if (
+        isinstance(jpeg_quality, bool)
+        or not isinstance(jpeg_quality, int)
+        or not 1 <= jpeg_quality <= 100
+    ):
+        raise ConfigError("media.jpeg_quality must be an integer from 1 to 100")
+    media["jpeg_quality"] = jpeg_quality
+    media["max_download_mb"] = _validate_positive_number(
+        media.get("max_download_mb", DEFAULT_MAX_DOWNLOAD_MB),
+        "media.max_download_mb",
+    )
+    if media["max_download_mb"] < media["max_file_mb"]:
+        raise ConfigError(
+            "media.max_download_mb must be greater than or equal to media.max_file_mb"
+        )
 
     try:
         interval = float(cfg["schedule"]["interval_hours"])

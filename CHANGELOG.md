@@ -20,6 +20,9 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   normalized post format and provider-scoped state keys.
 - Posting controls: visibility, per-rating content warnings, caption templates,
   hashtag limits/exclusions, and optional drive-file alt text.
+- `media:` settings for space-efficient uploads: resize/recompress all
+  Pillow-supported images (static, transparent, and animated) to fit a maximum
+  dimension and target file size before upload.
 - Operations commands: `--dry-run`, `--healthcheck`, automatic live settings
   reload (plus `SIGHUP`), atomic heartbeat file, and Docker `HEALTHCHECK`.
 - Misskey request retries with backoff and `Retry-After` support.
@@ -28,6 +31,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Replaced the 25 MB download-skip limit with iterative image compression;
+  `max_download_mb` now lives under `media` as a high safety ceiling only.
 - Replaced the split `data/config.yml` + `data/.env` layout and local Python
   runtime instructions with a Docker-only workflow and named state volume.
 - Replaced `gelbooru:` top-level settings with `booru:` (`provider`,
@@ -41,5 +46,5 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Secrets are scrubbed from all log output and heartbeat error fields.
 - Misskey uploads validate response JSON/errors and no longer drop animated
   GIFs or transparency during image processing.
-- Downloads are size-limited and content-type checked; temp files are cleaned
-  up on failure.
+- Downloads are content-type checked and guarded by a configurable safety
+  ceiling; temp files are cleaned up on failure.

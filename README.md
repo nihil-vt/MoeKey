@@ -141,7 +141,6 @@ credential fields.
 | `danbooru.username`, `danbooru.api_key` | no | empty | Optional Danbooru login and API key. Set both or leave both empty for anonymous access with lower rate limits. |
 | `exclude_tags` | no | `[]` | Default excluded tags inherited by every search. Each is sent as `-tag`. |
 | `rating` | no | all allowed for provider | Default ratings inherited by every search. Allowed: `general`, `sensitive`, `questionable`, `explicit` (Safebooru only allows `general`). |
-| `max_download_mb` | no | `25` | Default maximum download size in MB; larger files are skipped. Must be greater than 0. |
 | `searches` | yes | — | Non-empty list of search presets. One is chosen each cycle using weighted random selection. |
 
 Each entry in `searches`:
@@ -165,6 +164,15 @@ Each entry in `searches`:
 The unified `booru:` section replaces the older top-level `gelbooru:` layout.
 If you have an old settings file, move its tags into `booru.searches`, add
 `provider: gelbooru`, and move its credentials under `booru.gelbooru`.
+
+### `media`
+
+| Setting | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `max_dimension` | no | `1920` | Images are resized so their longest side fits within this many pixels. Must be a positive integer. |
+| `max_file_mb` | no | `8` | Target maximum uploaded image size in MB. Compression lowers quality and then dimensions until the file fits. Must be greater than 0. |
+| `jpeg_quality` | no | `85` | Starting JPEG/WebP quality from 1 to 100. |
+| `max_download_mb` | no | `200` | High safety ceiling for downloads. Normal large files are still downloaded and compressed; only files above this ceiling are rejected. Must be at least `max_file_mb`. |
 
 ### `posting`
 
@@ -219,8 +227,13 @@ Container defaults are `/config/settings.yml` and `/data/state.json`. Set
   `gelbooru:<id>` automatically.
 - Reuses previously uploaded drive files when reposting, and re-uploads
   automatically if a stored drive file is stale.
-- Preserves animated GIFs, transparency, and videos; only oversized static
-  RGB/grayscale images are resized and converted to JPEG.
+- Resizes and recompresses Pillow-supported images before upload to fit
+  `media.max_dimension` and `media.max_file_mb`: static images become JPEG,
+  transparency-preserving images use WebP/PNG, and animated GIF/WebP files are
+  resized and preserved as animated WebP. Small images already within both
+  targets are left untouched; videos pass through unchanged.
+- Files are not skipped for being large: only downloads above the high
+  `media.max_download_mb` safety ceiling are rejected.
 - Retries transient Misskey upload/note failures with backoff and
   `Retry-After` support.
 - Scrubs configured credentials from all log output.

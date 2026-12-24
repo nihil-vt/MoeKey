@@ -11,7 +11,10 @@ from .config import (
     DEFAULT_ALT_TEXT_TEMPLATE,
     DEFAULT_CAPTION_TEMPLATE,
     DEFAULT_EXCLUDE_HASHTAGS,
+    DEFAULT_JPEG_QUALITY,
+    DEFAULT_MAX_DIMENSION,
     DEFAULT_MAX_DOWNLOAD_MB,
+    DEFAULT_MAX_FILE_MB,
     DEFAULT_MAX_HASHTAGS,
     DEFAULT_VISIBILITY,
     HASHTAG_RE,
@@ -24,8 +27,14 @@ from .providers import (
     _retry_after_seconds,
 )
 
-MAX_IMAGE_DIMENSION = 1920
-JPEG_QUALITY = 85
+MAX_IMAGE_DIMENSION = DEFAULT_MAX_DIMENSION
+JPEG_QUALITY = DEFAULT_JPEG_QUALITY
+MIN_QUALITY = 40
+QUALITY_STEP = 10
+DIMENSION_SCALE = 0.85
+MIN_DIMENSION = 64
+MAX_COMPRESSION_ROUNDS = 20
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
 
 MIME_TYPES = {
     ".jpg": "image/jpeg",
@@ -82,46 +91,211 @@ def _write_response_to_temp(resp, url, max_bytes):
     return tmp_path, filename, ext
 
 
-def _compress_large_image(
-    path, max_dimension=MAX_IMAGE_DIMENSION, quality=JPEG_QUALITY
-):
-    """Convert only oversized static RGB/L images to a resized JPEG.
+def _new_temp_path(suffix):
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
+    tmp.close()
+    return Path(tmp.name)
 
-    Animated images, images with transparency/alpha or palette modes, and
-    images already within the dimension limit are left untouched.
+
+def _has_alpha(img):
+    return img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info
+
+
+def _resize_to_fit(image, max_dimension, Image):
+    if max(image.size) > max_dimension:
+        resized = image.copy()
+        resized.thumbnail((max_dimension, max_dimension), Image.LANCZOS)
+        return resized
+    return image.copy()
+
+
+def _save_static(image, path, fmt, quality):
+    if fmt == "JPEG":
+        image.save(path, "JPEG", quality=quality, optimize=True, progressive=True)
+    elif fmt == "WEBP":
+        image.save(path, "WEBP", quality=quality, method=4)
+    else:
+        image.save(path, "PNG", optimize=True, compress_level=9)
+
+
+def _write_static_with_target(image, out_path, fmt, quality, target_bytes, Image):
+    current = image
+    current_quality = quality
+    rounds = 0
+    while True:
+        _save_static(current, out_path, fmt, current_quality)
+        if out_path.stat().st_size <= target_bytes or rounds >= MAX_COMPRESSION_ROUNDS:
+            break
+        if fmt in ("JPEG", "WEBP") and current_quality > MIN_QUALITY:
+            current_quality = max(MIN_QUALITY, current_quality - QUALITY_STEP)
+        else:
+            if max(current.size) <= MIN_DIMENSION:
+                break
+            new_size = (
+                max(1, int(current.width * DIMENSION_SCALE)),
+                max(1, int(current.height * DIMENSION_SCALE)),
+            )
+            current = current.resize(new_size, Image.LANCZOS)
+            current_quality = quality
+        rounds += 1
+    return current, current_quality, rounds
+
+
+def _extract_animated_frames(img):
+    frames = []
+    durations = []
+    loop = img.info.get("loop", 0)
+    for index in range(getattr(img, "n_frames", 1)):
+        img.seek(index)
+        frames.append(img.convert("RGBA").copy())
+        duration = img.info.get("duration")
+        if isinstance(duration, (int, float)) and duration > 0:
+            durations.append(int(duration))
+        else:
+            durations.append(100)
+    return frames, durations, loop
+
+
+def _write_animated_with_target(
+    frames, out_path, durations, loop, quality, target_bytes, Image
+):
+    current_frames = frames
+    current_quality = quality
+    rounds = 0
+    while True:
+        current_frames[0].save(
+            out_path,
+            "WEBP",
+            save_all=True,
+            append_images=current_frames[1:],
+            duration=durations,
+            loop=loop,
+            quality=current_quality,
+            method=4,
+        )
+        if out_path.stat().st_size <= target_bytes or rounds >= MAX_COMPRESSION_ROUNDS:
+            break
+        if current_quality > MIN_QUALITY:
+            current_quality = max(MIN_QUALITY, current_quality - QUALITY_STEP)
+        else:
+            if max(current_frames[0].size) <= MIN_DIMENSION:
+                break
+            new_size = (
+                max(1, int(current_frames[0].width * DIMENSION_SCALE)),
+                max(1, int(current_frames[0].height * DIMENSION_SCALE)),
+            )
+            current_frames = [
+                frame.resize(new_size, Image.LANCZOS) for frame in current_frames
+            ]
+            current_quality = quality
+        rounds += 1
+    return current_frames[0].size, current_quality, rounds
+
+
+def _process_image(path, media_cfg=None):
+    """Resize/recompress an image to fit configured dimensions and size.
+
+    Returns (output_path, new_suffix_or_None, changed).
     """
-    from PIL import Image
+    from PIL import Image, ImageOps, features
+
+    media_cfg = media_cfg or {}
+    max_dimension = int(media_cfg.get("max_dimension", DEFAULT_MAX_DIMENSION))
+    target_mb = float(media_cfg.get("max_file_mb", DEFAULT_MAX_FILE_MB))
+    target_bytes = max(1, int(target_mb * 1024 * 1024))
+    quality = int(media_cfg.get("jpeg_quality", DEFAULT_JPEG_QUALITY))
+    quality = max(1, min(100, quality))
 
     with Image.open(path) as img:
-        if getattr(img, "is_animated", False):
-            log.info("Preserving animated image without JPEG conversion")
-            return path, False
-        if img.mode not in ("RGB", "L"):
-            log.info("Preserving image mode %s without JPEG conversion", img.mode)
-            return path, False
-        original = img.size
-        if max(original) <= max_dimension:
-            return path, False
-        converted = img.copy()
-        converted.thumbnail((max_dimension, max_dimension), Image.LANCZOS)
+        animated = bool(getattr(img, "is_animated", False)) or (
+            getattr(img, "n_frames", 1) > 1
+        )
+        width, height = img.size
+        if max(width, height) <= max_dimension and path.stat().st_size <= target_bytes:
+            return path, None, False
 
-    converted_path = path.with_name(path.name + ".converted.jpg")
+        if animated:
+            if not features.check("webp"):
+                log.warning(
+                    "Pillow WebP support unavailable; leaving animated image unchanged"
+                )
+                return path, None, False
+            frames, durations, loop = _extract_animated_frames(img)
+            frames = [_resize_to_fit(frame, max_dimension, Image) for frame in frames]
+            out_path = _new_temp_path(".webp")
+            try:
+                final_size, final_quality, rounds = _write_animated_with_target(
+                    frames,
+                    out_path,
+                    durations,
+                    loop,
+                    quality,
+                    target_bytes,
+                    Image,
+                )
+            except Exception:
+                out_path.unlink(missing_ok=True)
+                raise
+            log.info(
+                "Compressed animated image %dx%d → %dx%d (quality %d, %d round(s), %dKB)",
+                width,
+                height,
+                final_size[0],
+                final_size[1],
+                final_quality,
+                rounds,
+                out_path.stat().st_size // 1024,
+            )
+            return out_path, ".webp", True
+
+        has_alpha = _has_alpha(img)
+        frame = ImageOps.exif_transpose(img).copy()
+        if has_alpha:
+            base = frame.convert("RGBA")
+        elif frame.mode in ("L", "1"):
+            base = frame.convert("L")
+        else:
+            base = frame.convert("RGB")
+        base = _resize_to_fit(base, max_dimension, Image)
+        if has_alpha:
+            if features.check("webp"):
+                out_format, suffix = "WEBP", ".webp"
+            else:
+                out_format, suffix = "PNG", ".png"
+        else:
+            out_format, suffix = "JPEG", ".jpg"
+
+    out_path = _new_temp_path(suffix)
     try:
-        converted.save(converted_path, "JPEG", quality=quality, optimize=True)
+        final, final_quality, rounds = _write_static_with_target(
+            base,
+            out_path,
+            out_format,
+            quality,
+            target_bytes,
+            Image,
+        )
     except Exception:
-        converted_path.unlink(missing_ok=True)
+        out_path.unlink(missing_ok=True)
         raise
     log.info(
-        "Resized %dx%d → %dx%d",
-        original[0],
-        original[1],
-        converted.size[0],
-        converted.size[1],
+        "Compressed image %dx%d → %dx%d (%s, quality %d, %d round(s), %dKB)",
+        width,
+        height,
+        final.width,
+        final.height,
+        suffix,
+        final_quality,
+        rounds,
+        out_path.stat().st_size // 1024,
     )
-    return converted_path, True
+    return out_path, suffix, True
 
 
-def download_image(url, max_bytes=DEFAULT_MAX_DOWNLOAD_MB * 1024 * 1024):
+def download_image(url, media_cfg=None):
+    media_cfg = media_cfg or {}
+    max_download_mb = float(media_cfg.get("max_download_mb", DEFAULT_MAX_DOWNLOAD_MB))
+    max_bytes = int(max_download_mb * 1024 * 1024)
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         "Referer": "https://gelbooru.com/",
@@ -142,29 +316,32 @@ def download_image(url, max_bytes=DEFAULT_MAX_DOWNLOAD_MB * 1024 * 1024):
                 declared_bytes = None
             if declared_bytes is not None and declared_bytes > max_bytes:
                 raise MediaTooLargeError(
-                    f"Media exceeds maximum download size of {max_bytes} bytes"
+                    f"Media exceeds download safety ceiling of {max_bytes} bytes"
                 )
         tmp_path, filename, ext = _write_response_to_temp(resp, url, max_bytes)
     finally:
         resp.close()
 
-    if content_type.startswith("image/") and ext.lower() != ".gif":
+    if content_type.startswith("image/") or ext.lower() in IMAGE_EXTENSIONS:
         try:
             from PIL import Image  # noqa: F401
         except ImportError:
-            log.warning("Pillow not available, skipping compression")
+            log.warning("Pillow not available, skipping image processing")
         else:
             try:
-                converted_path, was_converted = _compress_large_image(tmp_path)
+                processed_path, suffix, converted = _process_image(tmp_path, media_cfg)
             except Exception as e:
-                log.warning("Image compression failed: %s", e)
+                log.warning("Image processing failed: %s", e)
             else:
-                if was_converted:
+                if converted:
                     tmp_path.unlink(missing_ok=True)
-                    tmp_path = converted_path
-                    filename = str(Path(filename).with_suffix(".jpg"))
+                    tmp_path = processed_path
+                    if suffix:
+                        filename = str(Path(filename).with_suffix(suffix))
                     log.info(
-                        "Compressed image to %dKB", tmp_path.stat().st_size // 1024
+                        "Prepared image for upload: %s (%dKB)",
+                        filename,
+                        processed_path.stat().st_size // 1024,
                     )
 
     return str(tmp_path), filename

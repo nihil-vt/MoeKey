@@ -343,8 +343,4 @@ def fetch_posts(cfg):
     provider = make_provider(cfg)
     search = choose_search(cfg)
     log.info("Fetching posts from %s (search: %s)...", provider.name, search["name"])
-    posts = provider.fetch(search)
-    max_download_mb = search.get("max_download_mb", cfg["booru"].get("max_download_mb"))
-    for post in posts:
-        post.setdefault("max_download_mb", max_download_mb)
-    return posts
+    return provider.fetch(search)

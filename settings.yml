@@ -49,8 +49,6 @@ booru:
     - sensitive
     - questionable
     - explicit
-  # Maximum download size in MB. Larger files are skipped. Must be > 0.
-  max_download_mb: 25
 
   # One or more searches. Each cycle picks a search at random, weighted by
   # its "weight" value (higher = more often).
@@ -66,6 +64,18 @@ booru:
     # - name: second-search
     #   tags: [another_tag]
     #   weight: 2
+
+# --- Media processing ---
+media:
+  # Images are resized to fit within this many pixels on the longest side.
+  max_dimension: 1920
+  # Target maximum uploaded image size in MB; compression repeats until it fits.
+  max_file_mb: 8
+  # Starting JPEG/WebP quality (1-100).
+  jpeg_quality: 85
+  # Safety ceiling for downloads in MB (not a normal skip limit).
+  # Larger files are still compressed; only files above this ceiling are rejected.
+  max_download_mb: 200
 
 # --- Posting behavior ---
 posting:
