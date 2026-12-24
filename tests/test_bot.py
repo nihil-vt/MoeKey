@@ -989,7 +989,7 @@ def test_reload_signal_wakes_wait():
 def test_version_flag(monkeypatch, capsys):
     monkeypatch.setattr(bot.sys, "argv", ["bot.py", "--version"])
     assert bot.main() == 0
-    assert "misskey-booru-bot 0.1.0" in capsys.readouterr().out
+    assert "MoeKey 0.1.0" in capsys.readouterr().out
 
 
 def test_provider_check_script_reports_config_errors():
@@ -2099,7 +2099,7 @@ def test_danbooru_provider_fetches_random_page_and_maps_ratings(monkeypatch):
     assert "cat" in tags
     assert "-bad_tag" in tags
     assert "rating:general" in tags
-    assert headers["User-Agent"].startswith("misskey-booru-bot")
+    assert headers["User-Agent"].startswith("MoeKey")
 
 
 def test_danbooru_provider_sends_auth_when_configured(monkeypatch):

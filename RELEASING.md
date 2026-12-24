@@ -2,7 +2,7 @@
 
 Releases are cut from the `main` branch. The container publishing workflow
 builds multi-arch images (`linux/amd64`, `linux/arm64`) and pushes them to
-`ghcr.io/<owner>/<repository>` when a `v*` tag is pushed.
+`ghcr.io/nihil-vt/moekey` when a `v*` tag is pushed.
 
 ## Checklist
 
@@ -27,7 +27,7 @@ builds multi-arch images (`linux/amd64`, `linux/arm64`) and pushes them to
    git push origin vX.Y.Z
    ```
 6. Watch the **Publish container image** GitHub Actions workflow. On success,
-   verify the tags at `ghcr.io/<owner>/<repository>`:
+   verify the tags at `ghcr.io/nihil-vt/moekey`:
    - `X.Y.Z`
    - `X.Y`
    - `latest`

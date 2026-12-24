@@ -583,12 +583,12 @@ def run_cycle(
 def main():
     args = sys.argv[1:]
     if "--version" in args:
-        print(f"misskey-booru-bot {__version__}")
+        print(f"MoeKey {__version__}")
         return 0
     if "--healthcheck" in args:
         return run_healthcheck()
 
-    log.info("Starting Misskey Booru Bot")
+    log.info("Starting MoeKey")
 
     try:
         cfg = load_config(SETTINGS_PATH)

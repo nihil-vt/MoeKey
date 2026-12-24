@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping improve misskey-booru-bot.
+Thanks for helping improve MoeKey.
 
 ## Development setup
 

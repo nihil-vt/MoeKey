@@ -1,6 +1,6 @@
-# misskey-booru-bot
+# MoeKey
 
-A small bot that fetches images from a booru (Gelbooru, Danbooru, or
+MoeKey is a small bot that fetches images from a booru (Gelbooru, Danbooru, or
 Safebooru) and posts them to a Misskey account, reusing uploaded drive files
 when reposting.
 
@@ -89,15 +89,15 @@ a continuous post/sleep loop and needs persistent state across restarts.
    Tagged releases publish multi-arch (`amd64`/`arm64`) images to GHCR:
 
    ```text
-   ghcr.io/<owner>/<repository>:latest
+   ghcr.io/nihil-vt/moekey:latest
    ```
 
    Version tags such as `v1.2.0` also publish `1.2.0` and `1.2` tags. Use that
    image directly in RunPod once available, or build and push a custom image:
 
    ```bash
-   docker build -t <registry-user>/misskey-booru-bot:latest .
-   docker push <registry-user>/misskey-booru-bot:latest
+   docker build -t <registry-user>/moekey:latest .
+   docker push <registry-user>/moekey:latest
    ```
 
 2. Create a network/persistent volume and place a filled-in copy of

@@ -246,7 +246,7 @@ class DanbooruProvider:
         return " ".join(all_tags), rating_filter
 
     def _headers(self):
-        return {"User-Agent": "misskey-booru-bot/1.0"}
+        return {"User-Agent": "MoeKey/1.0"}
 
     def _extract_posts(self, data):
         raw = data.get("post") if isinstance(data, dict) else data
