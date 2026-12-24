@@ -9,6 +9,7 @@ from pathlib import Path
 
 import requests
 
+from boorubot import __version__
 from boorubot.config import (
     ALLOWED_TEMPLATE_FIELDS,
     DEFAULT_ALT_TEXT_TEMPLATE,
@@ -405,6 +406,9 @@ def run_cycle(cfg, posted_ids, file_ids):
 
 def main():
     args = sys.argv[1:]
+    if "--version" in args:
+        print(f"misskey-booru-bot {__version__}")
+        return 0
     if "--healthcheck" in args:
         return run_healthcheck()
 

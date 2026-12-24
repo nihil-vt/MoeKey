@@ -936,6 +936,25 @@ def test_reload_signal_wakes_wait():
     assert bot._wait_for_reload(60, bot._config_stamp()) is True
 
 
+def test_version_flag(monkeypatch, capsys):
+    monkeypatch.setattr(bot.sys, "argv", ["bot.py", "--version"])
+    assert bot.main() == 0
+    assert "misskey-booru-bot 0.1.0" in capsys.readouterr().out
+
+
+def test_provider_check_script_reports_config_errors():
+    repo = Path(__file__).resolve().parents[1]
+    script = repo / "scripts" / "check_providers.py"
+    result = subprocess.run(
+        [sys.executable, str(script), str(repo / "settings.yml")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "misskey.token" in result.stderr
+
+
 def test_load_config_rejects_legacy_gelbooru_layout(tmp_path):
     data = settings_data()
     data["gelbooru"] = data.pop("booru")

@@ -37,6 +37,7 @@ of git and leave the credential fields blank when committing settings changes.
 - Never include real tokens, API keys, instance URLs, state files, or
   unredacted logs in commits, issues, or pull requests.
 - Make sure lint, formatting, and tests pass before opening a PR.
+- See [RELEASING.md](RELEASING.md) for version/tag and GHCR publishing steps.
 
 ## Reporting bugs and security issues
 

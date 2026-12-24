@@ -269,11 +269,17 @@ posting:
 # Validate settings and print a safe summary
 docker compose run --rm misskey-booru-bot python bot.py --check
 
+# Fetch one page for each configured search without downloading or posting
+docker compose run --rm misskey-booru-bot python scripts/check_providers.py
+
 # Preview one candidate post and caption without downloading or posting
 docker compose run --rm misskey-booru-bot python bot.py --dry-run
 
 # Post one cycle and exit
 docker compose run --rm misskey-booru-bot python bot.py --once
+
+# Print the bot version
+docker compose run --rm misskey-booru-bot python bot.py --version
 ```
 
 - Edit `settings.yml` while the bot is running: changes are picked up
@@ -327,7 +333,7 @@ Container defaults are `/config/settings.yml` and `/data/state.json`. Set
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for local test/lint setup and pull
-request guidelines.
+request guidelines, and [RELEASING.md](RELEASING.md) for the release process.
 
 ## License
 

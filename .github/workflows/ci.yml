@@ -29,3 +29,28 @@ jobs:
         run: pip-audit -r requirements.txt --ignore-vuln CVE-2026-137940
       - name: Test
         run: pytest --cov=bot --cov=boorubot --cov-report=term-missing
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose config
+        run: docker compose config > /dev/null
+      - name: Build image
+        run: docker build -t misskey-booru-bot:ci .
+      - name: Container smoke test
+        run: |
+          mkdir -p /tmp/ci-config
+          cat > /tmp/ci-config/settings.yml <<'EOF'
+          misskey:
+            instance_url: https://misskey.test
+            token: test-misskey-token-12345
+          booru:
+            provider: safebooru
+            searches:
+              - name: default
+                tags: [cat]
+          EOF
+          docker run --rm -v /tmp/ci-config:/config:ro misskey-booru-bot:ci python bot.py --check
+          docker run --rm --entrypoint sh misskey-booru-bot:ci -c \
+            'python -c "import bot; bot.write_heartbeat(60, status=\"ok\")" && python bot.py --healthcheck'

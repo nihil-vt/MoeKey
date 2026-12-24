@@ -1,5 +1,15 @@
 #!/bin/sh
-set -eu
-REPO_ROOT="$(git rev-parse --show-toplevel)"
+set -u
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "$REPO_ROOT"
+
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "warning: pre-commit credential check skipped: python3 not found (CI still checks)." >&2
+    exit 0
+fi
+if ! python3 -c 'import yaml' >/dev/null 2>&1; then
+    echo "warning: pre-commit credential check skipped: PyYAML not installed (CI still checks)." >&2
+    exit 0
+fi
+
 exec python3 scripts/check_settings_safe.py --git-index settings.yml

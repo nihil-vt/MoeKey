@@ -7,6 +7,11 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `--version` CLI flag and package version.
+- Non-posting provider smoke-check script: `scripts/check_providers.py`.
+- CI Docker job that validates Compose config, builds the image, and runs
+  container `--check`/`--healthcheck` smoke tests.
+- `RELEASING.md` release checklist and post-publish repository settings guide.
 - Preconfigured tracked `settings.yml` with defaults prefilled and blank
   credential/tag fields, so no copy step is needed.
 - Credential-commit guard: `.githooks/pre-commit`, reusable
