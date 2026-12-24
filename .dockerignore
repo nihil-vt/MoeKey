@@ -1,0 +1,11 @@
+.git
+.gitignore
+.dockerignore
+settings.yml
+.env
+data/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/

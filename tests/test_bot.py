@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 import requests
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -56,6 +57,27 @@ def cfg(**overrides):
     for key, value in overrides.items():
         base[key].update(value)
     return base
+
+
+def settings_data(**overrides):
+    data = {
+        "misskey": {
+            "instance_url": "https://misskey.test",
+            "token": "test-misskey-token-12345",
+        },
+        "gelbooru": {
+            "api_key": "test-gelbooru-key-12345",
+            "user_id": "987654",
+            "tags": ["araga_kiwi"],
+            "exclude_tags": [],
+            "rating": ["general"],
+            "max_download_mb": 25,
+        },
+        "schedule": {"interval_hours": 1, "repost_when_empty": True},
+    }
+    for section, values in overrides.items():
+        data[section].update(values)
+    return data
 
 
 def test_html_200_raises_api_error(monkeypatch):
@@ -171,6 +193,103 @@ def test_rating_filter_added_to_query(monkeypatch):
     assert "rating:explicit" not in tags
 
 
+def test_load_config_missing_file_gives_setup_hint(tmp_path, caplog):
+    caplog.set_level(logging.ERROR)
+    with pytest.raises(SystemExit):
+        bot.load_config(tmp_path / "settings.yml")
+    assert "Settings file not found" in caplog.text
+    assert "cp settings.example.yml settings.yml" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "section,key,placeholder",
+    [
+        ("misskey", "token", "YOUR_TOKEN_HERE"),
+        ("gelbooru", "api_key", "YOUR_API_KEY_HERE"),
+        ("gelbooru", "user_id", "YOUR_USER_ID_HERE"),
+    ],
+)
+def test_load_config_rejects_placeholder_fields(
+    tmp_path, caplog, section, key, placeholder
+):
+    caplog.set_level(logging.ERROR)
+    data = settings_data()
+    data[section][key] = placeholder
+    path = tmp_path / "settings.yml"
+    path.write_text(yaml.safe_dump(data))
+    with pytest.raises(SystemExit):
+        bot.load_config(path)
+    assert f"{section}.{key}" in caplog.text
+
+
+def test_load_config_accepts_valid_settings_and_registers_secrets(tmp_path):
+    token = "test-misskey-token-unique-987"
+    data = settings_data(misskey={"token": token})
+    data["gelbooru"].pop("max_download_mb")
+    data["gelbooru"].pop("rating")
+    data["gelbooru"].pop("exclude_tags")
+    data["schedule"].pop("interval_hours")
+    data["schedule"].pop("repost_when_empty")
+    path = tmp_path / "settings.yml"
+    path.write_text(yaml.safe_dump(data))
+
+    loaded = bot.load_config(path)
+    bot.validate_config(loaded)
+
+    assert loaded["misskey"]["token"] == token
+    assert loaded["gelbooru"]["api_key"] == "test-gelbooru-key-12345"
+    assert loaded["gelbooru"]["user_id"] == "987654"
+    assert loaded["gelbooru"]["max_download_mb"] == bot.DEFAULT_MAX_DOWNLOAD_MB
+    assert set(loaded["gelbooru"]["rating"]) == bot.VALID_RATINGS
+    assert loaded["gelbooru"]["exclude_tags"] == []
+    assert loaded["schedule"]["interval_hours"] == 1
+    assert loaded["schedule"]["repost_when_empty"] is True
+    assert token not in bot.redact(f"failed with token={token}")
+
+
+def test_validate_config_rejects_example_values(caplog):
+    caplog.set_level(logging.ERROR)
+    with pytest.raises(SystemExit):
+        bot.validate_config(cfg(gelbooru={"tags": ["your_tag_here"]}))
+    assert "your_tag_here" in caplog.text
+
+    with pytest.raises(SystemExit):
+        bot.validate_config(
+            cfg(misskey={"instance_url": bot.EXAMPLE_INSTANCE_URL})
+        )
+    assert "misskey.instance_url" in caplog.text
+
+
+def test_check_command_prints_summary_without_posting(
+    tmp_path, monkeypatch, caplog
+):
+    caplog.set_level(logging.INFO)
+    token = "test-check-token-unique-456"
+    data = settings_data(misskey={"token": token})
+    settings_file = tmp_path / "settings.yml"
+    settings_file.write_text(yaml.safe_dump(data))
+    state_file = tmp_path / "state" / "state.json"
+    monkeypatch.setattr(bot, "SETTINGS_PATH", settings_file)
+    monkeypatch.setattr(bot, "STATE_PATH", state_file)
+    monkeypatch.setattr(bot.sys, "argv", ["bot.py", "--check"])
+
+    def fail_cycle(*args, **kwargs):
+        raise AssertionError("run_cycle must not be called in --check mode")
+
+    monkeypatch.setattr(bot, "run_cycle", fail_cycle)
+    assert bot.main() == 0
+    assert not state_file.exists()
+    assert "Settings OK" in caplog.text
+    assert token not in caplog.text
+
+
+def test_settings_example_has_expected_sections():
+    example_path = Path(__file__).resolve().parents[1] / "settings.example.yml"
+    example = yaml.safe_load(example_path.read_text())
+    assert set(example) >= {"misskey", "gelbooru", "schedule"}
+    assert "YOUR_TOKEN_HERE" in example["misskey"]["token"]
+
+
 def test_redacting_formatter_scrubs_secret():
     secret = "super-secret-token-123"
     bot.register_secret(secret)
@@ -208,16 +327,16 @@ def test_misskey_post_requires_created_note(monkeypatch):
 
 
 def test_state_roundtrip_atomic(tmp_path, monkeypatch):
-    monkeypatch.setattr(bot, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(bot, "STATE_PATH", tmp_path / "state.json")
+    state = tmp_path / "state" / "state.json"
+    monkeypatch.setattr(bot, "STATE_PATH", state)
     bot.save_state({3, 1, 2}, {"1": "abc"})
-    assert not (tmp_path / "state.json.tmp").exists()
+    assert state.exists()
+    assert not (state.parent / "state.json.tmp").exists()
     posted, files = bot.load_state()
     assert posted == {"1", "2", "3"} and files == {"1": "abc"}
 
 
 def test_load_state_migrates_legacy_integer_ids(tmp_path, monkeypatch):
-    monkeypatch.setattr(bot, "DATA_DIR", tmp_path)
     state = tmp_path / "state.json"
     state.write_text(json.dumps({"posted_ids": [1, "2", None], "file_ids": {1: "f"}}))
     monkeypatch.setattr(bot, "STATE_PATH", state)
@@ -225,7 +344,6 @@ def test_load_state_migrates_legacy_integer_ids(tmp_path, monkeypatch):
 
 
 def test_load_state_corrupt_starts_fresh(tmp_path, monkeypatch):
-    monkeypatch.setattr(bot, "DATA_DIR", tmp_path)
     state = tmp_path / "state.json"
     state.write_text("{not json")
     monkeypatch.setattr(bot, "STATE_PATH", state)

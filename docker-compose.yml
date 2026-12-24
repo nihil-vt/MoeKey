@@ -4,4 +4,8 @@ services:
     container_name: misskey-booru-bot
     restart: unless-stopped
     volumes:
-      - ./data:/data
+      - ./:/config:ro
+      - bot-state:/data
+
+volumes:
+  bot-state:

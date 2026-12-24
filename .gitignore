@@ -1,4 +1,5 @@
-# Deployment data and secrets
+# Private settings and secrets
+settings.yml
 .env
 data/
 

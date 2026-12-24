@@ -11,7 +11,6 @@ from urllib.parse import urlsplit
 
 import requests
 import yaml
-from dotenv import load_dotenv
 
 _SECRETS = set()
 
@@ -44,10 +43,8 @@ for _handler in logging.getLogger().handlers:
     _handler.setFormatter(RedactingFormatter(LOG_FORMAT, datefmt=LOG_DATE_FORMAT))
 log = logging.getLogger("bot")
 
-DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
-CONFIG_PATH = DATA_DIR / "config.yml"
-ENV_PATH = DATA_DIR / ".env"
-STATE_PATH = DATA_DIR / "state.json"
+SETTINGS_PATH = Path(os.getenv("SETTINGS_FILE") or "/config/settings.yml")
+STATE_PATH = Path(os.getenv("STATE_FILE") or "/data/state.json")
 
 PAGE_SIZE = 100
 # Gelbooru's DAPI hard-caps limit at 100 and rejects pid > 10 with an HTTP 200
@@ -62,6 +59,8 @@ MAX_IMAGE_DIMENSION = 1920
 JPEG_QUALITY = 85
 HASHTAG_RE = re.compile(r"^\w+$", re.UNICODE)
 PLACEHOLDER_VALUES = {"", "YOUR_TOKEN_HERE", "YOUR_API_KEY_HERE", "YOUR_USER_ID_HERE"}
+PLACEHOLDER_TAGS = {"your_tag_here", "YOUR_TAG_HERE"}
+EXAMPLE_INSTANCE_URL = "https://misskey.example.com"
 
 
 class GelbooruAPIError(Exception):
@@ -85,59 +84,61 @@ class MisskeyAPIError(Exception):
         self.code = code
 
 
-def load_config():
-    load_dotenv(ENV_PATH)
-
-    if not CONFIG_PATH.exists():
-        log.error("config.yml not found at %s", CONFIG_PATH)
+def load_config(path=None):
+    settings_path = Path(path) if path is not None else SETTINGS_PATH
+    if not settings_path.is_file():
+        log.error("Settings file not found: %s", settings_path)
+        log.error("Copy the example settings file and edit it:")
+        log.error("  cp settings.example.yml settings.yml")
         sys.exit(1)
 
-    with open(CONFIG_PATH) as f:
-        cfg = yaml.safe_load(f) or {}
+    try:
+        with open(settings_path) as f:
+            cfg = yaml.safe_load(f) or {}
+    except yaml.YAMLError as e:
+        log.error("Could not parse %s: %s", settings_path, e)
+        sys.exit(1)
     if not isinstance(cfg, dict):
-        log.error("config.yml must contain a mapping at the top level")
+        log.error("%s must contain a YAML mapping at the top level", settings_path)
         sys.exit(1)
 
-    misskey_token = os.getenv("MISSKEY_TOKEN")
-    gelbooru_key = os.getenv("GELBOORU_API_KEY")
-    gelbooru_uid = os.getenv("GELBOORU_USER_ID")
+    def section(name):
+        value = cfg.setdefault(name, {})
+        if not isinstance(value, dict):
+            log.error("%s: '%s' must be a mapping", settings_path, name)
+            sys.exit(1)
+        return value
 
-    if not misskey_token or misskey_token.strip() in PLACEHOLDER_VALUES:
-        log.error("MISSKEY_TOKEN not set in .env")
-        log.error("Edit %s and set MISSKEY_TOKEN=your_token", ENV_PATH)
-        sys.exit(1)
-    if not gelbooru_key or gelbooru_key.strip() in PLACEHOLDER_VALUES:
-        log.error("GELBOORU_API_KEY not set in .env")
-        sys.exit(1)
-    if not gelbooru_uid or gelbooru_uid.strip() in PLACEHOLDER_VALUES:
-        log.error("GELBOORU_USER_ID not set in .env")
-        sys.exit(1)
+    misskey = section("misskey")
+    gelbooru = section("gelbooru")
+    schedule = section("schedule")
+
+    def require(section_name, section_data, key, hint):
+        value = section_data.get(key)
+        if not isinstance(value, str) or value.strip() in PLACEHOLDER_VALUES:
+            log.error("%s: %s.%s is not set", settings_path, section_name, key)
+            log.error("Set %s.%s to %s", section_name, key, hint)
+            sys.exit(1)
+        return value.strip()
+
+    misskey_token = require("misskey", misskey, "token", "your Misskey API token")
+    gelbooru_key = require("gelbooru", gelbooru, "api_key", "your Gelbooru API key")
+    gelbooru_uid = require("gelbooru", gelbooru, "user_id", "your Gelbooru user ID")
 
     for secret in (misskey_token, gelbooru_key, gelbooru_uid):
         register_secret(secret)
 
-    gelbooru = cfg.setdefault("gelbooru", {})
-    if not isinstance(gelbooru, dict):
-        log.error("gelbooru section in config.yml must be a mapping")
-        sys.exit(1)
     gelbooru.update({
         "api_key": gelbooru_key,
         "user_id": gelbooru_uid,
         "tags": gelbooru.get("tags") or [],
         "rating": gelbooru.get("rating") or sorted(VALID_RATINGS),
     })
+    gelbooru.setdefault("exclude_tags", [])
     gelbooru.setdefault("max_download_mb", DEFAULT_MAX_DOWNLOAD_MB)
 
-    misskey = cfg.setdefault("misskey", {})
-    if not isinstance(misskey, dict):
-        log.error("misskey section in config.yml must be a mapping")
-        sys.exit(1)
     misskey["token"] = misskey_token
 
-    schedule = cfg.setdefault("schedule", {})
-    if not isinstance(schedule, dict):
-        log.error("schedule section in config.yml must be a mapping")
-        sys.exit(1)
     schedule.setdefault("interval_hours", 1)
     schedule.setdefault("repost_when_empty", True)
 
@@ -146,8 +147,21 @@ def load_config():
 
 def validate_config(cfg):
     tags = cfg["gelbooru"]["tags"]
-    if not tags or not all(isinstance(t, str) and t.strip() for t in tags):
+    if not isinstance(tags, list) or not tags or not all(
+        isinstance(t, str) and t.strip() for t in tags
+    ):
         log.error("gelbooru.tags must be a non-empty list of tag strings")
+        sys.exit(1)
+    if any(t.strip().lower() in {p.lower() for p in PLACEHOLDER_TAGS} for t in tags):
+        log.error("gelbooru.tags still contains the example value 'your_tag_here'")
+        log.error("Replace it with at least one Gelbooru search tag")
+        sys.exit(1)
+
+    exclude_tags = cfg["gelbooru"].get("exclude_tags", [])
+    if not isinstance(exclude_tags, list) or not all(
+        isinstance(t, str) and t.strip() for t in exclude_tags
+    ):
+        log.error("gelbooru.exclude_tags must be a list of tag strings")
         sys.exit(1)
 
     ratings = cfg["gelbooru"]["rating"]
@@ -182,6 +196,10 @@ def validate_config(cfg):
     url = cfg["misskey"].get("instance_url", "")
     if not isinstance(url, str) or not url.startswith(("http://", "https://")):
         log.error("misskey.instance_url must be an http(s) URL")
+        sys.exit(1)
+    if url.rstrip("/") == EXAMPLE_INSTANCE_URL:
+        log.error("misskey.instance_url is still the example value")
+        log.error("Set it to your Misskey instance URL, e.g. https://misskey.io")
         sys.exit(1)
 
 
@@ -219,7 +237,7 @@ def load_state():
 
 
 def save_state(posted_ids, file_ids):
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "posted_ids": sorted({str(v) for v in posted_ids if v is not None}),
         "file_ids": {str(k): v for k, v in file_ids.items()},
@@ -679,14 +697,23 @@ def main():
 
     cfg = load_config()
     validate_config(cfg)
-    posted_ids, file_ids = load_state()
-    interval = float(cfg["schedule"]["interval_hours"]) * 3600
-    once = "--once" in sys.argv[1:]
+    args = sys.argv[1:]
+    check = "--check" in args
+    once = "--once" in args
 
     log.info("Instance: %s", cfg["misskey"]["instance_url"])
     log.info("Tags: %s", ", ".join(cfg["gelbooru"]["tags"]))
     log.info("Rating: %s", ", ".join(cfg["gelbooru"]["rating"]))
     log.info("Interval: %s hour(s)", cfg["schedule"]["interval_hours"])
+    log.info("Max download: %s MB", cfg["gelbooru"]["max_download_mb"])
+    log.info("State file: %s", STATE_PATH)
+
+    if check:
+        log.info("Settings OK: %s", SETTINGS_PATH)
+        return 0
+
+    posted_ids, file_ids = load_state()
+    interval = float(cfg["schedule"]["interval_hours"]) * 3600
     log.info("Already posted: %d images", len(posted_ids))
 
     while True:

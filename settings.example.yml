@@ -1,0 +1,45 @@
+# Copy this file to settings.yml, then fill in your real values.
+# settings.yml is private and gitignored; never commit real tokens or keys.
+# Validate after editing with:
+#   docker compose run --rm misskey-booru-bot python bot.py --check
+#
+# Required values to change: misskey.instance_url, misskey.token,
+# gelbooru.api_key, gelbooru.user_id, and the tags list.
+
+# --- Misskey account ---
+misskey:
+  # Base URL of your Misskey instance, without /api at the end.
+  instance_url: https://misskey.example.com
+  # API token for the bot account. It needs permission to create drive files
+  # and notes.
+  token: YOUR_TOKEN_HERE
+
+# --- Gelbooru search and credentials ---
+gelbooru:
+  # API key and user ID from your Gelbooru account options page.
+  api_key: YOUR_API_KEY_HERE
+  user_id: YOUR_USER_ID_HERE
+  # Search tags; at least one is required. Posts matching all tags are eligible.
+  tags:
+    - your_tag_here
+  # Tags excluded from results. Each is sent as "-tag" in the Gelbooru query.
+  exclude_tags: []
+  # Ratings to include: general, sensitive, questionable, or explicit.
+  # sensitive, questionable, and explicit posts are uploaded as sensitive.
+  # Omit this list (or include all four) to allow every rating.
+  rating:
+    - general
+    - sensitive
+    - questionable
+    - explicit
+  # Maximum download size in MB. Larger files are skipped. Must be > 0.
+  max_download_mb: 25
+
+# --- Posting schedule ---
+schedule:
+  # Hours between posts. Decimals are allowed (0.25 = every 15 minutes).
+  # Must be greater than 0.
+  interval_hours: 1
+  # If every fetched post was already posted, repost a stored drive file.
+  # Set to false to wait instead.
+  repost_when_empty: true
