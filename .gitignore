@@ -1,0 +1,13 @@
+# Deployment data and secrets
+.env
+data/
+
+# Python caches and local environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+
+# Backups
+*.bak

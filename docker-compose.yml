@@ -1,0 +1,7 @@
+services:
+  misskey-booru-bot:
+    build: .
+    container_name: misskey-booru-bot
+    restart: unless-stopped
+    volumes:
+      - ./data:/data
