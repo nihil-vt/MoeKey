@@ -12,6 +12,6 @@ What does this change do, and why?
 ## Checklist
 
 - [ ] Added or updated tests for changed behavior
-- [ ] Updated `settings.example.yml` and `README.md` for new or changed settings
+- [ ] Updated `settings.yml` and `README.md` for new or changed settings
 - [ ] No real credentials, tokens, instance URLs, state files, or unredacted
       logs are included in this PR

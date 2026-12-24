@@ -7,6 +7,11 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Preconfigured tracked `settings.yml` with defaults prefilled and blank
+  credential/tag fields, so no copy step is needed.
+- Credential-commit guard: `.githooks/pre-commit`, reusable
+  `scripts/check_settings_safe.py`, and a matching CI check that reject real
+  credentials in tracked `settings.yml`.
 - Single self-documenting `settings.yml` file with inline explanations and
   placeholder validation; Docker Compose and RunPod Pod deployment instructions.
 - Unified `booru:` settings with weighted search presets, inherited defaults,

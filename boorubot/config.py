@@ -99,8 +99,8 @@ def load_config(path=None):
     if not settings_path.is_file():
         raise ConfigError(
             f"Settings file not found: {settings_path}\n"
-            "Copy the example settings file and edit it:\n"
-            "  cp settings.example.yml settings.yml"
+            "Restore the tracked settings.yml (git checkout -- settings.yml) "
+            "and fill in the blanks."
         )
 
     try:
@@ -279,7 +279,12 @@ def _validate_positive_number(value, field_name):
 
 def validate_config(cfg):
     url = cfg["misskey"].get("instance_url", "")
-    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+    if not isinstance(url, str) or not url.strip():
+        raise ConfigError(
+            "misskey.instance_url is not set\n"
+            "Set it to your Misskey URL, e.g. https://misskey.io"
+        )
+    if not url.startswith(("http://", "https://")):
         raise ConfigError("misskey.instance_url must be an http(s) URL")
     if url.rstrip("/") == EXAMPLE_INSTANCE_URL:
         raise ConfigError(

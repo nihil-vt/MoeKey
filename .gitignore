@@ -1,5 +1,4 @@
-# Private settings and secrets
-settings.yml
+# Private secrets and local data (settings.yml is tracked with blank values)
 .env
 data/
 

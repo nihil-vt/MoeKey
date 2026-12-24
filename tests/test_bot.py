@@ -1,5 +1,6 @@
 import json
 import logging
+import subprocess
 import sys
 from pathlib import Path
 
@@ -242,7 +243,7 @@ def test_load_config_missing_file_gives_setup_hint(tmp_path):
     with pytest.raises(bot.ConfigError) as exc:
         bot.load_config(tmp_path / "settings.yml")
     assert "Settings file not found" in str(exc.value)
-    assert "cp settings.example.yml settings.yml" in str(exc.value)
+    assert "git checkout -- settings.yml" in str(exc.value)
 
 
 @pytest.mark.parametrize(
@@ -350,11 +351,67 @@ def test_check_command_prints_summary_without_posting(tmp_path, monkeypatch, cap
     assert token not in caplog.text
 
 
-def test_settings_example_has_expected_sections():
-    example_path = Path(__file__).resolve().parents[1] / "settings.example.yml"
-    example = yaml.safe_load(example_path.read_text())
-    assert set(example) >= {"misskey", "booru", "posting", "schedule"}
-    assert "YOUR_TOKEN_HERE" in example["misskey"]["token"]
+def test_tracked_settings_has_expected_sections_and_blanks():
+    settings_path = Path(__file__).resolve().parents[1] / "settings.yml"
+    settings = yaml.safe_load(settings_path.read_text())
+    assert set(settings) >= {"misskey", "booru", "posting", "schedule"}
+    assert settings["misskey"]["instance_url"] == ""
+    assert settings["misskey"]["token"] == ""
+    assert settings["booru"]["gelbooru"]["api_key"] == ""
+    assert settings["booru"]["gelbooru"]["user_id"] == ""
+    assert settings["booru"]["danbooru"]["username"] == ""
+    assert settings["booru"]["danbooru"]["api_key"] == ""
+    assert settings["booru"]["searches"][0]["tags"] == []
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.load_config(settings_path)
+    assert "misskey.token" in str(exc.value)
+
+
+def test_settings_safety_checker_allows_blank_file():
+    repo = Path(__file__).resolve().parents[1]
+    script = repo / "scripts" / "check_settings_safe.py"
+    result = subprocess.run(
+        [sys.executable, str(script), str(repo / "settings.yml")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_settings_safety_checker_rejects_real_credentials(tmp_path):
+    repo = Path(__file__).resolve().parents[1]
+    script = repo / "scripts" / "check_settings_safe.py"
+    data = yaml.safe_load((repo / "settings.yml").read_text())
+    data["misskey"]["token"] = "real-secret-token"
+    data["booru"]["gelbooru"]["api_key"] = "real-api-key"
+    settings_path = tmp_path / "settings.yml"
+    settings_path.write_text(yaml.safe_dump(data))
+    result = subprocess.run(
+        [sys.executable, str(script), str(settings_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "misskey.token" in result.stderr
+    assert "booru.gelbooru.api_key" in result.stderr
+
+
+def test_settings_safety_checker_allows_placeholders(tmp_path):
+    repo = Path(__file__).resolve().parents[1]
+    script = repo / "scripts" / "check_settings_safe.py"
+    data = yaml.safe_load((repo / "settings.yml").read_text())
+    data["misskey"]["token"] = "YOUR_TOKEN_HERE"
+    settings_path = tmp_path / "settings.yml"
+    settings_path.write_text(yaml.safe_dump(data))
+    result = subprocess.run(
+        [sys.executable, str(script), str(settings_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_redacting_formatter_scrubs_secret():

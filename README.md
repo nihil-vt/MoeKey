@@ -7,15 +7,22 @@ when reposting.
 ## Quick start (Docker Compose)
 
 ```bash
-cp settings.example.yml settings.yml
 $EDITOR settings.yml
 docker compose build
 docker compose run --rm misskey-booru-bot python bot.py --check
 docker compose up -d
 ```
 
-That is the entire setup. There is no `.env` file, no host directory to
-prepare, and no file ownership to fix.
+`settings.yml` is tracked and preconfigured with defaults and blank fields for
+your credentials and search tags. There is no `.env` file, no copy step, no
+host directory to prepare, and no file ownership to fix.
+
+**Never commit real credentials to `settings.yml`.** Enable the local
+pre-commit guard once per clone; CI runs the same check:
+
+```bash
+git config core.hooksPath .githooks
+```
 
 Required fields to edit in `settings.yml`:
 
@@ -83,9 +90,10 @@ a continuous post/sleep loop and needs persistent state across restarts.
    docker push <registry-user>/misskey-booru-bot:latest
    ```
 
-2. Create a network/persistent volume and place your `settings.yml` in it. Make
-   sure the volume is writable by the container user (UID/GID 1000), for
-   example from a RunPod terminal:
+2. Create a network/persistent volume and place a filled-in copy of
+   `settings.yml` in it (keep real values out of git). Make sure the volume is
+   writable by the container user (UID/GID 1000), for example from a RunPod
+   terminal:
 
    ```bash
    chown -R 1000:1000 /runpod-volume
@@ -111,9 +119,11 @@ environment variables above.
 
 ## Settings reference
 
-All user settings, including credentials, live in `settings.yml` at the repo
-root. It is gitignored. Start from `settings.example.yml`, which contains
-comments explaining every field inline.
+All user settings live in the tracked `settings.yml` at the repo root,
+preconfigured with defaults and blank fields to fill in. It contains comments
+explaining every field inline. Because it is tracked, never commit real
+credential values; the pre-commit hook and CI check reject non-empty
+credential fields.
 
 ### `misskey`
 
@@ -219,12 +229,15 @@ Container defaults are `/config/settings.yml` and `/data/state.json`. Set
 
 ## Security notes
 
-- `settings.yml` contains tokens and keys and is ignored by both git and
-  Docker. Only commit `settings.example.yml`.
+- `settings.yml` is tracked with blank defaults. Fill in your local copy, but
+  never commit real tokens, keys, or user IDs. The included
+  `.githooks/pre-commit` hook and CI check reject non-empty credential fields;
+  enable the hook with `git config core.hooksPath .githooks`.
+- Docker excludes `settings.yml` from the image build context and mounts the
+  project read-only at `/config` only to read it; secrets are not baked into
+  images.
 - Logs redact the Misskey token, booru API key, user ID, and Danbooru
   credentials before output.
-- Docker mounts the project read-only at `/config` only to read
-  `settings.yml`; secrets are not copied into the built image.
 - Report security issues privately as described in [SECURITY.md](SECURITY.md).
 
 ## Contributing

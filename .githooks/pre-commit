@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+exec python3 scripts/check_settings_safe.py --git-index settings.yml

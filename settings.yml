@@ -1,18 +1,23 @@
-# Copy this file to settings.yml, then fill in your real values.
-# settings.yml is private and gitignored; never commit real tokens or keys.
+# Preconfigured settings file. Fill in the blank values below.
+#
+# WARNING: This file is tracked by git. Never commit real tokens, API keys,
+# user IDs, or other credentials. A pre-commit hook and CI check block
+# committing non-empty credential fields. Enable the local hook once with:
+#   git config core.hooksPath .githooks
+#
 # Validate after editing with:
 #   docker compose run --rm misskey-booru-bot python bot.py --check
 #
-# Required values to change: misskey.instance_url, misskey.token,
+# Required blank fields to fill in: misskey.instance_url, misskey.token,
 # the credentials for your chosen booru provider, and at least one search tag.
 
 # --- Misskey account ---
 misskey:
   # Base URL of your Misskey instance, without /api at the end.
-  instance_url: https://misskey.example.com
+  instance_url: ""
   # API token for the bot account. It needs permission to create drive files
   # and notes.
-  token: YOUR_TOKEN_HERE
+  token: ""
 
 # --- Booru source ---
 booru:
@@ -23,8 +28,8 @@ booru:
   # Gelbooru credentials: required when provider is gelbooru.
   # Get them from your Gelbooru account options page.
   gelbooru:
-    api_key: YOUR_API_KEY_HERE
-    user_id: YOUR_USER_ID_HERE
+    api_key: ""
+    user_id: ""
 
   # Danbooru credentials: optional. Leave both empty for anonymous access;
   # if used, set both your username and API key.
@@ -52,8 +57,8 @@ booru:
   searches:
     - name: default
       # Search tags; at least one is required. Posts must match all tags.
-      tags:
-        - your_tag_here
+      # Example: [araga_kiwi]
+      tags: []
       # Optional per-search overrides:
       # exclude_tags: [futa]
       # rating: [general, sensitive]

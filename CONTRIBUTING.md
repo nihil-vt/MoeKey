@@ -12,8 +12,10 @@ python -m venv .venv
 . .venv/bin/activate
 pip install -r requirements-dev.txt
 
-cp settings.example.yml settings.yml
-# edit settings.yml for dry-run checks; never commit this file
+# Enable the credential guard pre-commit hook once per clone
+git config core.hooksPath .githooks
+
+# Fill in settings.yml for dry-run checks; never commit real credentials
 python bot.py --check
 python bot.py --dry-run
 
@@ -23,13 +25,14 @@ pytest --cov=bot --cov=boorubot --cov-report=term-missing
 ```
 
 Tests use mocked HTTP responses and do not require real Misskey or booru
-credentials. If you create a local `settings.yml`, keep it out of git.
+credentials. `settings.yml` is tracked with blanks; keep real credentials out
+of git and leave the credential fields blank when committing settings changes.
 
 ## Pull requests
 
 - Keep changes focused and describe the behavior being changed.
 - Add or update tests for new settings, providers, and failure paths.
-- Update `settings.example.yml` and `README.md` when adding or changing user
+- Update `settings.yml` and `README.md` when adding or changing user
   settings or CLI flags.
 - Never include real tokens, API keys, instance URLs, state files, or
   unredacted logs in commits, issues, or pull requests.
