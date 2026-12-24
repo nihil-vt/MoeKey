@@ -45,10 +45,12 @@ from boorubot.config import (
     register_secret,
     validate_config,
 )
+from boorubot.drive import DriveOrganizer
 from boorubot.posting import (
     JPEG_QUALITY,
     MAX_IMAGE_DIMENSION,
     MIME_TYPES,
+    VIDEO_EXTENSIONS,
     DuplicateMediaError,
     MediaError,
     MediaTooLargeError,
@@ -121,8 +123,10 @@ __all__ = [
     "STATE_PATH",
     "VALID_RATINGS",
     "VALID_VISIBILITY",
+    "VIDEO_EXTENSIONS",
     "ConfigError",
     "DanbooruProvider",
+    "DriveOrganizer",
     "DuplicateMediaError",
     "GelbooruAPIError",
     "GelbooruProvider",
@@ -172,6 +176,9 @@ def save_state(
     search_last_posted=None,
     seen_hashes=None,
     max_file_ids=0,
+    file_ratings=None,
+    organized_files=None,
+    drive_folders=None,
 ):
     return _save_state(
         posted_ids,
@@ -180,6 +187,9 @@ def save_state(
         max_file_ids=max_file_ids,
         search_last_posted=search_last_posted,
         seen_hashes=seen_hashes,
+        file_ratings=file_ratings,
+        organized_files=organized_files,
+        drive_folders=drive_folders,
     )
 
 
@@ -191,7 +201,7 @@ def _sha256_file(path):
     return hasher.hexdigest()
 
 
-def post_image(cfg, post, stored_file_id=None, seen_hashes=None):
+def post_image(cfg, post, stored_file_id=None, seen_hashes=None, organizer=None):
     """Post an image, reusing an existing drive file when possible.
 
     Returns (note_id, file_id). When stored_file_id is given the drive file
@@ -282,6 +292,13 @@ def post_image(cfg, post, stored_file_id=None, seen_hashes=None):
 
     if seen_hashes is not None and digest:
         seen_hashes[digest] = _post_key(post)
+    if organizer is not None and newly_uploaded:
+        media_type = (
+            "videos"
+            if Path(original_name).suffix.lower() in VIDEO_EXTENSIONS
+            else "photos"
+        )
+        organizer.organize_file(file_id, rating, media_type)
     note_id = result.get("createdNote", {}).get("id", "unknown")
     log.info("Posted! Note ID: %s", note_id)
     return note_id, file_id
@@ -384,6 +401,13 @@ def _log_summary(cfg):
     log.info(
         "Visibility: %s", cfg.get("posting", {}).get("visibility", DEFAULT_VISIBILITY)
     )
+    drive = cfg.get("drive", {})
+    if drive.get("organize", False):
+        log.info(
+            "Drive organization: root=%s; backfill existing=%s",
+            drive.get("root_folder", "booru-bot"),
+            drive.get("backfill_existing", True),
+        )
 
 
 def _config_stamp():
@@ -450,11 +474,23 @@ def run_cycle(
     file_ids,
     search_last_posted=None,
     seen_hashes=None,
+    file_ratings=None,
+    organized_files=None,
+    drive_folders=None,
 ):
     if search_last_posted is None:
         search_last_posted = {}
     if seen_hashes is None:
         seen_hashes = {}
+    if file_ratings is None:
+        file_ratings = {}
+    if organized_files is None:
+        organized_files = set()
+    if drive_folders is None:
+        drive_folders = {}
+    organizer = None
+    if cfg.get("drive", {}).get("organize", False):
+        organizer = DriveOrganizer(cfg, file_ratings, organized_files, drive_folders)
     posts = fetch_posts(cfg, last_posted=search_last_posted)
 
     if not posts:
@@ -463,6 +499,14 @@ def run_cycle(
 
     usable = [p for p in posts if p.get("id") is not None and p.get("file_url")]
     unposted = [p for p in usable if _post_key(p) not in posted_ids]
+
+    def post_kwargs(extra=None):
+        kwargs = {"seen_hashes": seen_hashes}
+        if organizer is not None:
+            kwargs["organizer"] = organizer
+        if extra:
+            kwargs.update(extra)
+        return kwargs
 
     if unposted:
         for chosen in unposted:
@@ -473,7 +517,7 @@ def run_cycle(
                 chosen.get("rating", "general"),
             )
             try:
-                note_id, file_id = post_image(cfg, chosen, seen_hashes=seen_hashes)
+                note_id, file_id = post_image(cfg, chosen, **post_kwargs())
             except Exception as e:
                 if not _is_skippable_post_error(e):
                     raise
@@ -490,6 +534,9 @@ def run_cycle(
                 search_last_posted=search_last_posted,
                 seen_hashes=seen_hashes,
                 max_file_ids=_max_file_ids(cfg),
+                file_ratings=file_ratings,
+                organized_files=organized_files,
+                drive_folders=drive_folders,
             )
             return True
         log.warning("No postable candidates from this page; trying later")
@@ -509,7 +556,10 @@ def run_cycle(
     log.info("All fetched posts already posted, reposting %s from drive", old_id)
     stored = file_ids.get(old_id)
     note_id, file_id = post_image(
-        cfg, old, stored_file_id=stored, seen_hashes=seen_hashes
+        cfg,
+        old,
+        stored_file_id=stored,
+        **post_kwargs(),
     )
     file_ids[old_id] = file_id
     search_name = old.get("search")
@@ -521,6 +571,9 @@ def run_cycle(
         search_last_posted=search_last_posted,
         seen_hashes=seen_hashes,
         max_file_ids=_max_file_ids(cfg),
+        file_ratings=file_ratings,
+        organized_files=organized_files,
+        drive_folders=drive_folders,
     )
     return True
 
@@ -545,6 +598,7 @@ def main():
     check = "--check" in args
     once = "--once" in args
     dry_run = "--dry-run" in args
+    organize_drive = "--organize-drive" in args
 
     _log_summary(cfg)
     log.info("State file: %s", STATE_PATH)
@@ -561,9 +615,64 @@ def main():
             return 1
         return 0 if chosen is not None else 1
 
-    posted_ids, file_ids, search_last_posted, seen_hashes = load_state()
+    (
+        posted_ids,
+        file_ids,
+        search_last_posted,
+        seen_hashes,
+        file_ratings,
+        organized_files,
+        drive_folders,
+    ) = load_state()
     interval = float(cfg["schedule"]["interval_hours"]) * 3600
     log.info("Already posted: %d images", len(posted_ids))
+
+    def save_all_state():
+        save_state(
+            posted_ids,
+            file_ids,
+            search_last_posted=search_last_posted,
+            seen_hashes=seen_hashes,
+            max_file_ids=_max_file_ids(cfg),
+            file_ratings=file_ratings,
+            organized_files=organized_files,
+            drive_folders=drive_folders,
+        )
+
+    if organize_drive:
+        organizer = DriveOrganizer(
+            cfg,
+            file_ratings,
+            organized_files,
+            drive_folders,
+            force=True,
+        )
+        try:
+            organizer.backfill(file_ids, save_callback=save_all_state)
+        except Exception as e:
+            log.error("Drive organization failed: %s", e)
+            return 1
+        return 0
+
+    if cfg.get("drive", {}).get("organize", False) and cfg.get("drive", {}).get(
+        "backfill_existing", True
+    ):
+        organizer = DriveOrganizer(cfg, file_ratings, organized_files, drive_folders)
+
+        def backfill_progress(done, total):
+            if done % 25 == 0 or done == total:
+                log.info("Drive organization progress: %d/%d", done, total)
+            if not once:
+                write_heartbeat(INITIAL_HEARTBEAT_SECONDS, status="organizing")
+
+        try:
+            organizer.backfill(
+                file_ids,
+                save_callback=save_all_state,
+                progress_callback=backfill_progress,
+            )
+        except Exception as e:
+            log.warning("Drive organization backfill failed: %s", e)
 
     if not once:
         if hasattr(signal, "SIGHUP"):
@@ -581,6 +690,9 @@ def main():
                 file_ids,
                 search_last_posted,
                 seen_hashes,
+                file_ratings,
+                organized_files,
+                drive_folders,
             )
         except GelbooruAPIError as e:
             cycle_error = str(e)

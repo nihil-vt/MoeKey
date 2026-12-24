@@ -279,6 +279,27 @@ posting:
   alt_text_template: "{tags} ({rating})"
 ```
 
+### `drive`
+
+| Setting | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `organize` | no | `false` | Organize bot uploads into Misskey Drive folders (best effort). Requires token permission to create folders and update drive files. |
+| `root_folder` | no | `booru-bot` | Root folder name. Must be non-empty text without `/`. |
+| `backfill_existing` | no | `true` | On startup, organize existing tracked drive files that aren't organized yet. Resumable and safe to interrupt. |
+
+When enabled, uploads are placed under:
+
+```text
+<root_folder>/<rating>/<photos|videos>
+```
+
+Ratings are `general`, `sensitive`, `questionable`, and `explicit`. New uploads
+use their exact post rating. Existing tracked files without a recorded rating
+use the boolean fallback: `isSensitive=false` → `general`, `isSensitive=true` →
+`sensitive`. Folder/move failures only log a warning and never block posting;
+unrelated drive files are never touched. Folder IDs and organized file IDs are
+cached in state.
+
 ### `state`
 
 | Setting | Required | Default | Meaning |
@@ -286,8 +307,9 @@ posting:
 | `max_file_ids` | no | `0` | Maximum number of cached Misskey drive file IDs to keep. `0` means unlimited. When exceeded, the oldest cached drive IDs are dropped; posted IDs are always kept to prevent duplicate posts. |
 
 State also records per-search last-posted timestamps for `min_interval_hours`
-cooldowns and SHA-256 hashes of processed uploads for duplicate-image skipping.
-These are managed automatically in `state.json`.
+cooldowns, SHA-256 hashes of processed uploads for duplicate-image skipping,
+file ratings, organized file IDs, and cached drive folder IDs. These are
+managed automatically in `state.json`.
 
 ### `schedule`
 
@@ -310,6 +332,9 @@ docker compose run --rm misskey-booru-bot python bot.py --dry-run
 
 # Post one cycle and exit
 docker compose run --rm misskey-booru-bot python bot.py --once
+
+# Organize tracked existing drive files once and exit (works even if organize is off)
+docker compose run --rm misskey-booru-bot python bot.py --organize-drive
 
 # Print the bot version
 docker compose run --rm misskey-booru-bot python bot.py --version
@@ -348,6 +373,10 @@ Container defaults are `/config/settings.yml` and `/data/state.json`. Set
   automatically if a stored drive file is stale.
 - Truncates captions and alt text to configured character limits before
   posting.
+- When `drive.organize` is enabled, places new uploads under
+  `<root_folder>/<rating>/<photos|videos>` and automatically backfills tracked
+  existing files on startup (or on demand with `--organize-drive`). Drive
+  organization is best effort and never blocks posting.
 - Resizes and recompresses Pillow-supported images before upload to fit
   `media.max_dimension` and `media.max_file_mb`: static images become JPEG,
   transparency-preserving images use WebP/PNG, and animated GIF/WebP files are

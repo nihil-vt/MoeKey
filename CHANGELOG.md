@@ -16,6 +16,9 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   deduplication of processed uploads, provider-aware download headers/timeout/
   User-Agent settings, and ffmpeg video compression (H.264/AAC MP4) in the
   Docker image with upload-original fallback.
+- Optional Misskey Drive organization (`drive:` settings): exact-rating and
+  photos/videos folders, best-effort upload placement, resumable automatic
+  backfill for tracked files, folder/state caching, and `--organize-drive`.
 - Security hardening: settings guard now also blocks private instance URLs,
   gitleaks CI secret scanning with checksum-verified binary, SHA-pinned GitHub
   Actions, and a read-only/capability-dropped Compose container.

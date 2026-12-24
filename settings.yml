@@ -157,6 +157,20 @@ posting:
   # Example: "{tags} ({rating})"
   alt_text_template: ""
 
+# --- Misskey Drive organization ---
+drive:
+  # Organize bot uploads into Misskey Drive folders (best effort). Requires the
+  # token to have permission to create folders and update drive files.
+  # Layout: <root_folder>/<rating>/<photos|videos>
+  # Ratings: general, sensitive, questionable, explicit.
+  organize: false
+  # Root folder name; must be non-empty text without "/".
+  root_folder: booru-bot
+  # On startup, also organize existing tracked drive files that are not yet in
+  # a folder. Old files without a recorded exact rating use the fallback:
+  # isSensitive=false -> general, isSensitive=true -> sensitive.
+  backfill_existing: true
+
 # --- State storage ---
 state:
   # Maximum number of cached Misskey drive file IDs to keep (0 = unlimited).

@@ -73,6 +73,7 @@ DEFAULT_ALT_TEXT_TEMPLATE = ""
 DEFAULT_MAX_CAPTION_CHARS = 3000
 DEFAULT_MAX_ALT_TEXT_CHARS = 1500
 DEFAULT_MAX_HASHTAGS = 10
+DEFAULT_DRIVE_ROOT_FOLDER = "booru-bot"
 DEFAULT_EXCLUDE_HASHTAGS = [
     "highres",
     "absurdres",
@@ -145,6 +146,7 @@ def load_config(path=None):
     booru = section("booru")
     media = section("media")
     state_cfg = section("state")
+    drive_cfg = section("drive")
     schedule = section("schedule")
     posting = section("posting")
 
@@ -226,6 +228,10 @@ def load_config(path=None):
         provider_cfg.setdefault("referer", referer)
 
     state_cfg.setdefault("max_file_ids", 0)
+
+    drive_cfg.setdefault("organize", False)
+    drive_cfg.setdefault("root_folder", DEFAULT_DRIVE_ROOT_FOLDER)
+    drive_cfg.setdefault("backfill_existing", True)
 
     schedule.setdefault("interval_hours", 1)
     schedule.setdefault("repost_when_empty", True)
@@ -513,6 +519,26 @@ def validate_config(cfg):
     ):
         raise ConfigError("state.max_file_ids must be an integer of 0 or more")
     state_cfg["max_file_ids"] = max_file_ids
+
+    drive_cfg = cfg.setdefault("drive", {})
+    if not isinstance(drive_cfg, dict):
+        raise ConfigError("'drive' must be a mapping")
+    organize = drive_cfg.get("organize", False)
+    if not isinstance(organize, bool):
+        raise ConfigError("drive.organize must be true or false")
+    root_folder = drive_cfg.get("root_folder", DEFAULT_DRIVE_ROOT_FOLDER)
+    if (
+        not isinstance(root_folder, str)
+        or not root_folder.strip()
+        or "/" in root_folder
+    ):
+        raise ConfigError("drive.root_folder must be non-empty text without '/'")
+    backfill = drive_cfg.get("backfill_existing", True)
+    if not isinstance(backfill, bool):
+        raise ConfigError("drive.backfill_existing must be true or false")
+    drive_cfg["organize"] = organize
+    drive_cfg["root_folder"] = root_folder.strip()
+    drive_cfg["backfill_existing"] = backfill
 
     try:
         interval = float(cfg["schedule"]["interval_hours"])

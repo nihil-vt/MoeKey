@@ -71,6 +71,11 @@ def cfg(**overrides):
             "max_download_mb": bot.DEFAULT_MAX_DOWNLOAD_MB,
         },
         "state": {"max_file_ids": 0},
+        "drive": {
+            "organize": False,
+            "root_folder": "booru-bot",
+            "backfill_existing": True,
+        },
         "misskey": {"instance_url": "https://example.test", "token": "t"},
         "schedule": {"interval_hours": 1, "repost_when_empty": True},
         "posting": {
@@ -499,11 +504,14 @@ def test_state_roundtrip_atomic(tmp_path, monkeypatch):
     )
     assert state.exists()
     assert not (state.parent / "state.json.tmp").exists()
-    posted, files, last_posted, hashes = bot.load_state()
+    posted, files, last_posted, hashes, ratings, organized, folders = bot.load_state()
     assert posted == {"gelbooru:1", "gelbooru:2", "gelbooru:3"}
     assert files == {"gelbooru:1": "abc"}
     assert last_posted == {}
     assert hashes == {}
+    assert ratings == {}
+    assert organized == set()
+    assert folders == {}
 
 
 def test_load_state_migrates_legacy_integer_ids(tmp_path, monkeypatch):
@@ -522,6 +530,9 @@ def test_load_state_migrates_legacy_integer_ids(tmp_path, monkeypatch):
         {"gelbooru:1": "f", "danbooru:42": "g"},
         {},
         {},
+        {},
+        set(),
+        {},
     )
 
 
@@ -529,7 +540,7 @@ def test_load_state_corrupt_starts_fresh(tmp_path, monkeypatch):
     state = tmp_path / "state.json"
     state.write_text("{not json")
     monkeypatch.setattr(bot, "STATE_PATH", state)
-    assert bot.load_state() == (set(), {}, {}, {})
+    assert bot.load_state() == (set(), {}, {}, {}, {}, set(), {})
     assert (tmp_path / "state.json.corrupt").exists()
 
 
@@ -1121,11 +1132,14 @@ def test_save_state_prunes_old_file_ids(tmp_path, monkeypatch):
         },
         max_file_ids=2,
     )
-    posted, files, last_posted, hashes = bot.load_state()
+    posted, files, last_posted, hashes, ratings, organized, folders = bot.load_state()
     assert posted == {"gelbooru:1", "gelbooru:2"}
     assert files == {"gelbooru:2": "b", "gelbooru:3": "c"}
     assert last_posted == {}
     assert hashes == {}
+    assert ratings == {}
+    assert organized == set()
+    assert folders == {}
 
 
 def test_choose_search_respects_min_interval_cooldown(monkeypatch):
@@ -1175,6 +1189,9 @@ def test_state_persists_cooldowns_and_hashes(tmp_path, monkeypatch):
         {"gelbooru:1": "f"},
         {"default": 1234.5},
         {"abc123": "gelbooru:1"},
+        {},
+        set(),
+        {},
     )
 
 
@@ -1323,6 +1340,282 @@ def test_validate_config_rejects_bad_download_and_search_settings():
     with pytest.raises(bot.ConfigError) as exc:
         bot.validate_config(cfg(media={"providers": {"unknown": {"referer": "x"}}}))
     assert "unknown provider" in str(exc.value)
+
+
+def test_validate_config_drive_settings():
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(cfg(drive={"organize": "yes"}))
+    assert "drive.organize" in str(exc.value)
+
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(cfg(drive={"root_folder": "a/b"}))
+    assert "root_folder" in str(exc.value)
+
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(cfg(drive={"backfill_existing": "yes"}))
+    assert "backfill_existing" in str(exc.value)
+
+    valid = cfg(drive={"organize": True, "root_folder": "custom"})
+    bot.validate_config(valid)
+    assert valid["drive"]["root_folder"] == "custom"
+
+
+def test_state_persists_drive_maps(tmp_path, monkeypatch):
+    monkeypatch.setattr(bot, "STATE_PATH", tmp_path / "state.json")
+    bot.save_state(
+        {"gelbooru:1"},
+        {"gelbooru:1": "f1"},
+        file_ratings={"f1": "explicit"},
+        organized_files={"f1"},
+        drive_folders={"booru-bot/explicit/videos": "folder3"},
+    )
+    posted, files, last, hashes, ratings, organized, folders = bot.load_state()
+    assert posted == {"gelbooru:1"}
+    assert files == {"gelbooru:1": "f1"}
+    assert ratings == {"f1": "explicit"}
+    assert organized == {"f1"}
+    assert folders == {"booru-bot/explicit/videos": "folder3"}
+
+
+def test_drive_organizer_creates_folders_and_moves_file(monkeypatch):
+    calls = []
+    folders = []
+    next_id = {"n": 1}
+
+    def fake_post(url, json=None, **kwargs):
+        calls.append((url, json))
+        endpoint = url.rsplit("/api/", 1)[1]
+        if endpoint == "drive/folders":
+            return FakeResponse(json_data=folders)
+        if endpoint == "drive/folders/create":
+            folder = {
+                "id": f"folder{next_id['n']}",
+                "name": json["name"],
+                "parentId": json.get("parentId"),
+            }
+            next_id["n"] += 1
+            folders.append(folder)
+            return FakeResponse(json_data=folder)
+        if endpoint == "drive/files/update":
+            return FakeResponse(
+                json_data={"id": json["fileId"], "folderId": json["folderId"]}
+            )
+        raise AssertionError(endpoint)
+
+    monkeypatch.setattr(bot.requests, "post", fake_post)
+    file_ratings = {}
+    organized = set()
+    drive_folders = {}
+    organizer = bot.DriveOrganizer(
+        cfg(drive={"organize": True}),
+        file_ratings,
+        organized,
+        drive_folders,
+    )
+    assert organizer.organize_file("file1", "explicit", "videos") is True
+    assert organized == {"file1"}
+    assert file_ratings == {"file1": "explicit"}
+    assert drive_folders == {
+        "booru-bot": "folder1",
+        "booru-bot/explicit": "folder2",
+        "booru-bot/explicit/videos": "folder3",
+    }
+    assert calls[-1][0].endswith("/drive/files/update")
+    assert calls[-1][1] == {"i": "t", "fileId": "file1", "folderId": "folder3"}
+
+    calls_before = len(calls)
+    assert organizer.organize_file("file2", "explicit", "videos") is True
+    assert len(calls[calls_before:]) == 1
+    assert calls[-1][0].endswith("/drive/files/update")
+
+
+def test_drive_organizer_reuses_existing_folders(monkeypatch):
+    folders = [
+        {"id": "root1", "name": "booru-bot", "parentId": None},
+        {"id": "rating1", "name": "general", "parentId": "root1"},
+        {"id": "media1", "name": "photos", "parentId": "rating1"},
+    ]
+    updates = []
+
+    def fake_post(url, json=None, **kwargs):
+        endpoint = url.rsplit("/api/", 1)[1]
+        if endpoint == "drive/folders":
+            return FakeResponse(json_data=folders)
+        if endpoint == "drive/folders/create":
+            raise AssertionError("should reuse existing folders")
+        if endpoint == "drive/files/update":
+            updates.append(json)
+            return FakeResponse(json_data={"id": json["fileId"]})
+        raise AssertionError(endpoint)
+
+    monkeypatch.setattr(bot.requests, "post", fake_post)
+    drive_folders = {}
+    organizer = bot.DriveOrganizer(
+        cfg(drive={"organize": True}), {}, set(), drive_folders
+    )
+    assert organizer.organize_file("file1", "general", "photos") is True
+    assert drive_folders["booru-bot/general/photos"] == "media1"
+    assert updates == [{"i": "t", "fileId": "file1", "folderId": "media1"}]
+
+
+def test_drive_organizer_failure_is_best_effort(monkeypatch):
+    monkeypatch.setattr(
+        bot.requests,
+        "post",
+        lambda *a, **k: FakeResponse(
+            status=500,
+            json_data={"error": {"code": "INTERNAL", "message": "boom"}},
+        ),
+    )
+    slept = []
+    monkeypatch.setattr(bot.time, "sleep", slept.append)
+    organizer = bot.DriveOrganizer(cfg(drive={"organize": True}), {}, set(), {})
+    assert organizer.organize_file("file1", "general", "photos") is False
+    assert len(slept) >= 3
+
+
+def test_drive_backfill_classifies_and_skips(monkeypatch):
+    folders = []
+    next_id = {"n": 1}
+    updates = []
+    folder_paths = {}
+    files_metadata = [
+        {
+            "id": "f1",
+            "type": "video/mp4",
+            "isSensitive": True,
+            "folderId": None,
+        },
+        {
+            "id": "f2",
+            "type": "image/png",
+            "isSensitive": True,
+            "folderId": None,
+        },
+        {
+            "id": "f3",
+            "type": "image/jpeg",
+            "isSensitive": False,
+            "folderId": None,
+        },
+        {
+            "id": "f4",
+            "type": "image/jpeg",
+            "isSensitive": False,
+            "folderId": "already",
+        },
+    ]
+
+    def fake_post(url, json=None, **kwargs):
+        endpoint = url.rsplit("/api/", 1)[1]
+        if endpoint == "drive/folders":
+            return FakeResponse(json_data=folders)
+        if endpoint == "drive/folders/create":
+            folder = {
+                "id": f"folder{next_id['n']}",
+                "name": json["name"],
+                "parentId": json.get("parentId"),
+            }
+            next_id["n"] += 1
+            folders.append(folder)
+            folder_paths[folder["id"]] = folder["name"]
+            return FakeResponse(json_data=folder)
+        if endpoint == "drive/files":
+            return FakeResponse(json_data=files_metadata)
+        if endpoint == "drive/files/show":
+            return FakeResponse(
+                status=404,
+                json_data={"error": {"code": "NO_SUCH_FILE", "message": "missing"}},
+            )
+        if endpoint == "drive/files/update":
+            updates.append(json)
+            return FakeResponse(json_data={"id": json["fileId"]})
+        raise AssertionError(endpoint)
+
+    monkeypatch.setattr(bot.requests, "post", fake_post)
+    file_ratings = {"f1": "explicit"}
+    organized = {"f4"}
+    drive_folders = {}
+    organizer = bot.DriveOrganizer(
+        cfg(drive={"organize": True}),
+        file_ratings,
+        organized,
+        drive_folders,
+    )
+    saved = []
+    stats = organizer.backfill(
+        {
+            "gelbooru:1": "f1",
+            "gelbooru:2": "f2",
+            "gelbooru:3": "f3",
+            "gelbooru:4": "f4",
+            "gelbooru:5": "f5",
+        },
+        save_callback=lambda: saved.append(True),
+    )
+    assert stats == {"organized": 3, "missing": 1, "failed": 0}
+    assert organized == {"f1", "f2", "f3", "f4", "f5"}
+    assert file_ratings == {
+        "f1": "explicit",
+        "f2": "sensitive",
+        "f3": "general",
+    }
+    assert len(updates) == 3
+    assert saved
+    assert drive_folders["booru-bot/explicit/videos"].startswith("folder")
+    assert drive_folders["booru-bot/sensitive/photos"].startswith("folder")
+    assert drive_folders["booru-bot/general/photos"].startswith("folder")
+
+
+def test_post_image_organizes_new_upload(monkeypatch):
+    organized_calls = []
+
+    class FakeOrganizer:
+        def organize_file(self, file_id, rating, media_type):
+            organized_calls.append((file_id, rating, media_type))
+            return True
+
+    monkeypatch.setattr(
+        bot, "download_image", lambda url, **k: ("/tmp/fake.mp4", "clip.mp4")
+    )
+    monkeypatch.setattr(bot, "_sha256_file", lambda path: "testhash")
+    monkeypatch.setattr(bot, "upload_to_misskey", lambda *a, **k: "fid")
+    monkeypatch.setattr(
+        bot,
+        "post_to_misskey",
+        lambda *a, **k: {"createdNote": {"id": "note1"}},
+    )
+    monkeypatch.setattr(bot.Path, "exists", lambda self: False)
+    assert bot.post_image(
+        cfg(),
+        {"id": "1", "file_url": "u", "rating": "explicit"},
+        organizer=FakeOrganizer(),
+    ) == ("note1", "fid")
+    assert organized_calls == [("fid", "explicit", "videos")]
+
+
+def test_organize_drive_flag_runs_backfill(tmp_path, monkeypatch):
+    settings_file = tmp_path / "settings.yml"
+    settings_file.write_text(yaml.safe_dump(settings_data()))
+    monkeypatch.setattr(bot, "SETTINGS_PATH", settings_file)
+    monkeypatch.setattr(bot, "STATE_PATH", tmp_path / "state.json")
+    calls = []
+
+    class FakeOrganizer:
+        def __init__(self, cfg, ratings, organized, folders, force=False):
+            calls.append(("init", force))
+
+        def backfill(self, file_ids, save_callback=None, progress_callback=None):
+            calls.append(("backfill", dict(file_ids)))
+            if save_callback:
+                save_callback()
+            return {"organized": 0, "missing": 0, "failed": 0}
+
+    monkeypatch.setattr(bot, "DriveOrganizer", FakeOrganizer)
+    monkeypatch.setattr(bot.sys, "argv", ["bot.py", "--organize-drive"])
+    assert bot.main() == 0
+    assert calls[0] == ("init", True)
+    assert calls[1][0] == "backfill"
 
 
 def test_run_cycle_records_search_cooldown(monkeypatch):

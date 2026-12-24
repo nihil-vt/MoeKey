@@ -28,7 +28,7 @@ def write_json_atomic(path, payload):
 def load_state(path=None):
     state_path = Path(path) if path is not None else STATE_PATH
     if not state_path.exists():
-        return set(), {}, {}, {}
+        return set(), {}, {}, {}, {}, set(), {}
 
     try:
         with open(state_path) as f:
@@ -43,7 +43,7 @@ def load_state(path=None):
             log.warning("Moved unreadable state to %s", backup)
         except OSError:
             pass
-        return set(), {}, {}, {}
+        return set(), {}, {}, {}, {}, set(), {}
 
     raw_posted = data.get("posted_ids") or []
     if isinstance(raw_posted, list):
@@ -73,7 +73,36 @@ def load_state(path=None):
     else:
         log.warning("state seen_hashes is not a mapping; ignoring it")
 
-    return posted_ids, file_ids, search_last_posted, seen_hashes
+    raw_ratings = data.get("file_ratings") or {}
+    file_ratings = {}
+    if isinstance(raw_ratings, dict):
+        file_ratings = {str(k): str(v) for k, v in raw_ratings.items()}
+    else:
+        log.warning("state file_ratings is not a mapping; ignoring it")
+
+    raw_organized = data.get("organized_files") or []
+    organized_files = set()
+    if isinstance(raw_organized, list):
+        organized_files = {str(v) for v in raw_organized if v is not None}
+    else:
+        log.warning("state organized_files is not a list; ignoring it")
+
+    raw_folders = data.get("drive_folders") or {}
+    drive_folders = {}
+    if isinstance(raw_folders, dict):
+        drive_folders = {str(k): str(v) for k, v in raw_folders.items()}
+    else:
+        log.warning("state drive_folders is not a mapping; ignoring it")
+
+    return (
+        posted_ids,
+        file_ids,
+        search_last_posted,
+        seen_hashes,
+        file_ratings,
+        organized_files,
+        drive_folders,
+    )
 
 
 def prune_file_ids(file_ids, max_file_ids):
@@ -90,10 +119,16 @@ def save_state(
     max_file_ids=0,
     search_last_posted=None,
     seen_hashes=None,
+    file_ratings=None,
+    organized_files=None,
+    drive_folders=None,
 ):
     state_path = Path(path) if path is not None else STATE_PATH
     last_posted = search_last_posted or {}
     hashes = seen_hashes or {}
+    ratings = file_ratings or {}
+    organized = organized_files or set()
+    folders = drive_folders or {}
     payload = {
         "posted_ids": sorted({str(v) for v in posted_ids if v is not None}),
         "file_ids": {
@@ -103,5 +138,8 @@ def save_state(
             str(k): float(v) for k, v in sorted(last_posted.items())
         },
         "seen_hashes": {str(k): str(v) for k, v in sorted(hashes.items())},
+        "file_ratings": {str(k): str(v) for k, v in sorted(ratings.items())},
+        "organized_files": sorted({str(v) for v in organized if v is not None}),
+        "drive_folders": {str(k): str(v) for k, v in sorted(folders.items())},
     }
     write_json_atomic(state_path, payload)
