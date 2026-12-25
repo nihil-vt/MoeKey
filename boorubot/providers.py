@@ -1,5 +1,6 @@
 import random
 import time
+from collections import OrderedDict
 
 import requests
 
@@ -13,6 +14,9 @@ MAX_RETRIES = 3
 BACKOFF_BASE = 2.0
 MAX_BACKOFF = 30.0
 DANBOORU_MAX_PAGE = 1000
+TAG_LOOKUP_BATCH_SIZE = 50
+TAG_METADATA_CACHE_TTL_SECONDS = 24 * 60 * 60
+TAG_METADATA_CACHE_MAX_ENTRIES = 10000
 
 
 class GelbooruAPIError(Exception):
@@ -113,7 +117,7 @@ def _normalize_post(provider, post, rating_map=None):
     rating = str(post.get("rating") or "general").lower()
     if rating_map:
         rating = rating_map.get(rating, rating)
-    return {
+    normalized = {
         "provider": provider,
         "id": str(post.get("id")),
         "file_url": post.get("file_url") or "",
@@ -121,6 +125,91 @@ def _normalize_post(provider, post, rating_map=None):
         "tags": _tags_to_string(tags),
         "rating": rating,
     }
+    if "tag_string_character" in post:
+        normalized["character_tags"] = _tags_to_string(
+            post.get("tag_string_character")
+        ).split()
+    return normalized
+
+
+class _TagMetadataCache:
+    def __init__(
+        self,
+        max_entries=TAG_METADATA_CACHE_MAX_ENTRIES,
+        ttl_seconds=TAG_METADATA_CACHE_TTL_SECONDS,
+    ):
+        self.max_entries = max_entries
+        self.ttl_seconds = ttl_seconds
+        self._entries = OrderedDict()
+
+    def get(self, key):
+        entry = self._entries.get(key)
+        if entry is None:
+            return None
+        expires_at, value = entry
+        if expires_at <= time.monotonic():
+            self._entries.pop(key, None)
+            return None
+        self._entries.move_to_end(key)
+        return value
+
+    def set(self, key, value):
+        self._entries[key] = (time.monotonic() + self.ttl_seconds, value)
+        self._entries.move_to_end(key)
+        while len(self._entries) > self.max_entries:
+            self._entries.popitem(last=False)
+
+    def clear(self):
+        self._entries.clear()
+
+
+_TAG_METADATA_CACHE = _TagMetadataCache()
+
+
+def _clear_tag_metadata_cache():
+    _TAG_METADATA_CACHE.clear()
+
+
+def _tag_cache_key(provider, tag):
+    return (provider, str(tag).strip().casefold())
+
+
+def _extract_tag_records(data):
+    raw = data
+    if isinstance(data, dict):
+        raw = data.get("tag")
+        if raw is None:
+            # http_json_get wraps top-level lists under "post".
+            raw = data.get("post")
+    if isinstance(raw, dict):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    return [record for record in raw if isinstance(record, dict)]
+
+
+def _is_character_tag_type(value):
+    if isinstance(value, str):
+        value = value.strip().lower()
+        return value in {"4", "character", "char"}
+    if isinstance(value, bool):
+        return False
+    try:
+        return int(value) == 4
+    except (TypeError, ValueError):
+        return False
+
+
+def _unique_tags(tags):
+    unique = []
+    seen = set()
+    for raw_tag in tags or []:
+        tag = str(raw_tag).strip()
+        key = tag.casefold()
+        if tag and key not in seen:
+            seen.add(key)
+            unique.append(tag)
+    return unique
 
 
 class GelbooruProvider:
@@ -157,6 +246,68 @@ class GelbooruProvider:
         if self.user_id:
             params["user_id"] = self.user_id
         return params
+
+    def _tag_params(self, names):
+        params = {
+            "page": "dapi",
+            "s": "tag",
+            "q": "index",
+            "json": 1,
+            "limit": len(names),
+            "names": " ".join(names),
+        }
+        if self.api_key:
+            params["api_key"] = self.api_key
+        if self.user_id:
+            params["user_id"] = self.user_id
+        return params
+
+    def resolve_character_tags(self, tags):
+        """Return the subset of tags that this provider classifies as characters."""
+        unique_tags = _unique_tags(tags)
+        if not unique_tags:
+            return []
+
+        status = {}
+        missing = []
+        for tag in unique_tags:
+            key = _tag_cache_key(self.name, tag)
+            cached = _TAG_METADATA_CACHE.get(key)
+            if cached is None:
+                missing.append(tag)
+            else:
+                status[tag.casefold()] = cached
+
+        for start in range(0, len(missing), TAG_LOOKUP_BATCH_SIZE):
+            batch = missing[start : start + TAG_LOOKUP_BATCH_SIZE]
+            found = {}
+            try:
+                data = http_json_get(self.base_url, self._tag_params(batch))
+            except (
+                GelbooruAPIError,
+                requests.exceptions.RequestException,
+                ValueError,
+                TypeError,
+            ) as e:
+                log.warning(
+                    "Tag category lookup failed (%s); continuing without character tags",
+                    e,
+                )
+                continue
+            for record in _extract_tag_records(data):
+                name = record.get("name") or record.get("tag")
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                found[name.strip().casefold()] = _is_character_tag_type(
+                    record.get("type")
+                )
+            for tag in batch:
+                key = tag.casefold()
+                is_character = found.get(key, False)
+                status[key] = is_character
+                _TAG_METADATA_CACHE.set(_tag_cache_key(self.name, tag), is_character)
+
+        return [tag for tag in unique_tags if status.get(tag.casefold())]
 
     def _extract_posts(self, data):
         raw = data.get("post") or []
@@ -331,6 +482,26 @@ def make_provider(cfg):
             api_key=credentials.get("api_key", ""),
         )
     raise ValueError(f"Unknown provider: {provider}")
+
+
+def resolve_character_tags(cfg, post):
+    """Return character tags for a post, looking them up when necessary."""
+    if "character_tags" in post:
+        raw = post.get("character_tags")
+        if isinstance(raw, (list, tuple)):
+            tags = []
+            for item in raw:
+                tags.extend(_tags_to_string(item).split())
+        else:
+            tags = _tags_to_string(raw).split()
+        return _unique_tags(tags)
+
+    provider = make_provider(cfg)
+    if not isinstance(provider, GelbooruProvider):
+        return []
+    return provider.resolve_character_tags(
+        _tags_to_string(post.get("tags") or "").split()
+    )
 
 
 def choose_search(cfg, last_posted=None, now=None):

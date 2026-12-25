@@ -24,6 +24,7 @@ from boorubot.config import (
     DEFAULT_MAX_DOWNLOAD_MB,
     DEFAULT_MAX_FILE_MB,
     DEFAULT_MAX_HASHTAGS,
+    DEFAULT_PRIORITIZE_CHARACTER_HASHTAGS,
     DEFAULT_PROVIDER_REFERERS,
     DEFAULT_SPOILER,
     DEFAULT_SPOILER_RATINGS,
@@ -67,6 +68,7 @@ from boorubot.posting import (
     delete_drive_file,
     download_image,
     post_to_misskey,
+    template_uses_field,
     upload_to_misskey,
 )
 from boorubot.providers import (
@@ -83,6 +85,7 @@ from boorubot.providers import (
     fetch_posts,
     http_json_get,
     make_provider,
+    resolve_character_tags,
 )
 from boorubot.state import (
     STATE_PATH,
@@ -105,6 +108,7 @@ __all__ = [
     "DEFAULT_MAX_DOWNLOAD_MB",
     "DEFAULT_MAX_FILE_MB",
     "DEFAULT_MAX_HASHTAGS",
+    "DEFAULT_PRIORITIZE_CHARACTER_HASHTAGS",
     "DEFAULT_PROVIDER_REFERERS",
     "DEFAULT_SPOILER",
     "DEFAULT_SPOILER_RATINGS",
@@ -160,6 +164,7 @@ __all__ = [
     "post_to_misskey",
     "redact",
     "register_secret",
+    "resolve_character_tags",
     "run_cycle",
     "save_state",
     "upload_to_misskey",
@@ -207,6 +212,28 @@ def _sha256_file(path):
     return hasher.hexdigest()
 
 
+def _with_character_tags(cfg, post):
+    if "character_tags" in post:
+        return post
+    posting_cfg = cfg.get("posting", {})
+    if not posting_cfg.get(
+        "prioritize_character_hashtags", DEFAULT_PRIORITIZE_CHARACTER_HASHTAGS
+    ):
+        return post
+    max_hashtags = posting_cfg.get("max_hashtags", DEFAULT_MAX_HASHTAGS)
+    if not isinstance(max_hashtags, int) or max_hashtags <= 0:
+        return post
+    templates = (
+        posting_cfg.get("caption_template", DEFAULT_CAPTION_TEMPLATE),
+        posting_cfg.get("alt_text_template", DEFAULT_ALT_TEXT_TEMPLATE),
+    )
+    if not any(template_uses_field(template, "hashtags") for template in templates):
+        return post
+    enriched = dict(post)
+    enriched["character_tags"] = resolve_character_tags(cfg, post)
+    return enriched
+
+
 def post_image(cfg, post, stored_file_id=None, seen_hashes=None, organizer=None):
     """Post an image, reusing an existing drive file when possible.
 
@@ -221,8 +248,9 @@ def post_image(cfg, post, stored_file_id=None, seen_hashes=None, organizer=None)
     posting_cfg = cfg.get("posting", {})
     rating = post.get("rating", "general")
     is_sensitive = rating in ("sensitive", "questionable", "explicit")
-    text = build_caption(post, posting_cfg)
-    alt_text = build_alt_text(post, posting_cfg)
+    caption_post = _with_character_tags(cfg, post)
+    text = build_caption(caption_post, posting_cfg)
+    alt_text = build_alt_text(caption_post, posting_cfg)
     visibility = posting_cfg.get("visibility", DEFAULT_VISIBILITY)
     spoiler = build_spoiler(rating, posting_cfg)
 
@@ -361,6 +389,7 @@ def preview_cycle(cfg):
     posting_cfg = cfg.get("posting", {})
     rating = chosen.get("rating", "general")
     spoiler = build_spoiler(rating, posting_cfg)
+    caption_post = _with_character_tags(cfg, chosen)
     log.info(
         "Dry run: %s post #%s — rating: %s; visibility: %s; spoiler: %r",
         chosen.get("provider", "gelbooru"),
@@ -370,8 +399,8 @@ def preview_cycle(cfg):
         spoiler,
     )
     log.info("Source: %s", chosen.get("source") or "(none)")
-    log.info("Caption:\n%s", build_caption(chosen, posting_cfg) or "(empty)")
-    log.info("Alt text: %s", build_alt_text(chosen, posting_cfg) or "(empty)")
+    log.info("Caption:\n%s", build_caption(caption_post, posting_cfg) or "(empty)")
+    log.info("Alt text: %s", build_alt_text(caption_post, posting_cfg) or "(empty)")
     return chosen
 
 

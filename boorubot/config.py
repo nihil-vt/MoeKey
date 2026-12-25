@@ -71,6 +71,7 @@ DEFAULT_ALT_TEXT_TEMPLATE = ""
 DEFAULT_MAX_CAPTION_CHARS = 3000
 DEFAULT_MAX_ALT_TEXT_CHARS = 1500
 DEFAULT_MAX_HASHTAGS = 10
+DEFAULT_PRIORITIZE_CHARACTER_HASHTAGS = False
 DEFAULT_DRIVE_ROOT_FOLDER = "booru-bot"
 DEFAULT_EXCLUDE_HASHTAGS = [
     "highres",
@@ -240,6 +241,9 @@ def load_config(path=None):
     posting.setdefault("max_caption_chars", DEFAULT_MAX_CAPTION_CHARS)
     posting.setdefault("max_alt_text_chars", DEFAULT_MAX_ALT_TEXT_CHARS)
     posting.setdefault("max_hashtags", DEFAULT_MAX_HASHTAGS)
+    posting.setdefault(
+        "prioritize_character_hashtags", DEFAULT_PRIORITIZE_CHARACTER_HASHTAGS
+    )
     posting.setdefault("exclude_hashtags", list(DEFAULT_EXCLUDE_HASHTAGS))
     posting.setdefault("spoiler", DEFAULT_SPOILER)
     posting.setdefault("spoiler_ratings", list(DEFAULT_SPOILER_RATINGS))
@@ -600,6 +604,13 @@ def validate_config(cfg):
         or max_hashtags < 0
     ):
         raise ConfigError("posting.max_hashtags must be an integer of 0 or more")
+
+    prioritize_character_hashtags = posting.get(
+        "prioritize_character_hashtags", DEFAULT_PRIORITIZE_CHARACTER_HASHTAGS
+    )
+    if not isinstance(prioritize_character_hashtags, bool):
+        raise ConfigError("posting.prioritize_character_hashtags must be true or false")
+    posting["prioritize_character_hashtags"] = prioritize_character_hashtags
 
     exclude_hashtags = posting.get("exclude_hashtags", DEFAULT_EXCLUDE_HASHTAGS)
     if not isinstance(exclude_hashtags, list) or not all(

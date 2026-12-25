@@ -1,6 +1,7 @@
 import json
 import math
 import random
+import re
 import shutil
 import string
 import subprocess
@@ -23,6 +24,7 @@ from .config import (
     DEFAULT_MAX_DOWNLOAD_MB,
     DEFAULT_MAX_FILE_MB,
     DEFAULT_MAX_HASHTAGS,
+    DEFAULT_PRIORITIZE_CHARACTER_HASHTAGS,
     DEFAULT_PROVIDER_REFERERS,
     DEFAULT_SPOILER,
     DEFAULT_SPOILER_RATINGS,
@@ -819,15 +821,65 @@ def _single_line(value):
     return " ".join(cleaned.split())
 
 
+_WORD_CHAR_RE = re.compile(r"\w", re.UNICODE)
+_MULTI_UNDERSCORE_RE = re.compile(r"_+")
+_BRACKET_PAIRS = {"(": ")", "[": "]", "「": "」", "（": "）"}
+_BRACKET_CLOSERS = set(_BRACKET_PAIRS.values())
+
+
+def _split_tags(value):
+    if isinstance(value, (list, tuple)):
+        candidates = []
+        for item in value:
+            candidates.extend(_single_line(item).split())
+        return candidates
+    return _single_line(value or "").split()
+
+
+def _brackets_balanced(token):
+    stack = []
+    for char in token:
+        if char in _BRACKET_PAIRS:
+            stack.append(_BRACKET_PAIRS[char])
+        elif char in _BRACKET_CLOSERS:
+            if not stack or stack.pop() != char:
+                return False
+    return not stack
+
+
+def _normalize_character_hashtag_token(tag):
+    cleaned = _single_line(tag)
+    if not cleaned:
+        return ""
+    chars = []
+    for char in cleaned:
+        if (
+            _WORD_CHAR_RE.fullmatch(char)
+            or char in _BRACKET_PAIRS
+            or char in _BRACKET_CLOSERS
+        ):
+            chars.append(char)
+        else:
+            chars.append("_")
+    token = _MULTI_UNDERSCORE_RE.sub("_", "".join(chars)).strip("_")
+    if not token:
+        return ""
+    if not _brackets_balanced(token):
+        chars = [
+            "_" if char in _BRACKET_PAIRS or char in _BRACKET_CLOSERS else char
+            for char in token
+        ]
+        token = _MULTI_UNDERSCORE_RE.sub("_", "".join(chars)).strip("_")
+    if not token:
+        return ""
+    if token.isdigit():
+        token = f"_{token}"
+    return token
+
+
 def _template_values(post, posting_cfg):
     source = _single_line(post.get("source") or "")
-    raw_tags = post.get("tags") or ""
-    if isinstance(raw_tags, (list, tuple)):
-        candidates = []
-        for item in raw_tags:
-            candidates.extend(_single_line(item).split())
-    else:
-        candidates = _single_line(raw_tags).split()
+    candidates = _split_tags(post.get("tags") or "")
     exclude = {
         str(t).strip().lower()
         for t in posting_cfg.get("exclude_hashtags", DEFAULT_EXCLUDE_HASHTAGS)
@@ -836,7 +888,42 @@ def _template_values(post, posting_cfg):
         t for t in candidates if t.lower() not in exclude and HASHTAG_RE.fullmatch(t)
     ]
     max_hashtags = posting_cfg.get("max_hashtags", DEFAULT_MAX_HASHTAGS)
-    hashtags = " ".join(f"#{t}" for t in tag_list[:max_hashtags])
+    prioritize_characters = posting_cfg.get(
+        "prioritize_character_hashtags", DEFAULT_PRIORITIZE_CHARACTER_HASHTAGS
+    )
+    if not isinstance(max_hashtags, int) or max_hashtags <= 0:
+        hashtags = ""
+    elif prioritize_characters:
+        character_candidates = _split_tags(post.get("character_tags") or "")
+        character_keys = {t.casefold() for t in character_candidates}
+        character_hashtags = []
+        seen_tokens = set()
+        for t in character_candidates:
+            if t.lower() in exclude:
+                continue
+            token = _normalize_character_hashtag_token(t)
+            key = token.casefold()
+            if not token or key in seen_tokens:
+                continue
+            seen_tokens.add(key)
+            character_hashtags.append(token)
+
+        general_hashtags = []
+        remaining = max(0, max_hashtags - len(character_hashtags))
+        if remaining:
+            for t in tag_list:
+                if t.casefold() in character_keys:
+                    continue
+                key = t.casefold()
+                if key in seen_tokens:
+                    continue
+                seen_tokens.add(key)
+                general_hashtags.append(t)
+                if len(general_hashtags) >= remaining:
+                    break
+        hashtags = " ".join(f"#{t}" for t in [*character_hashtags, *general_hashtags])
+    else:
+        hashtags = " ".join(f"#{t}" for t in tag_list[:max_hashtags])
     return {
         "source": source,
         "hashtags": hashtags,
@@ -844,6 +931,16 @@ def _template_values(post, posting_cfg):
         "rating": _single_line(post.get("rating", "")),
         "id": _single_line(post.get("id", "")),
     }
+
+
+def template_uses_field(template, field_name):
+    if not isinstance(template, str) or not template:
+        return False
+    try:
+        parts = string.Formatter().parse(template)
+    except ValueError:
+        return False
+    return any(field == field_name for _, field, _, _ in parts)
 
 
 def _render_template(template, values):

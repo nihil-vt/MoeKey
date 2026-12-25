@@ -145,7 +145,16 @@ posting:
   # including Unicode) are used; tags with punctuation such as parentheses,
   # colons, or slashes are skipped. Set to 0 to disable hashtags (the
   # {hashtags} line is omitted when empty).
+  # When prioritize_character_hashtags is enabled, all character tags are
+  # included even if they exceed this limit; general tags fill remaining slots.
   max_hashtags: 10
+  # When true, include every character tag as a hashtag ahead of general tags.
+  # Character hashtags are never dropped by max_hashtags (unless hashtags are
+  # disabled with max_hashtags: 0). Character tags that cannot be rendered
+  # verbatim as a Misskey hashtag are normalized to underscores. Danbooru
+  # category data is read from the post; Gelbooru/Safebooru tag categories are
+  # looked up and cached. Default false preserves the existing behavior.
+  prioritize_character_hashtags: false
   # Tags excluded from generated hashtags and from the {tags} placeholder.
   # Defaults skip common metadata tags; comparison is case-insensitive.
   # Add or remove entries freely to control what appears in captions.

@@ -13,6 +13,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import boorubot.posting as posting
+import boorubot.providers as providers
 import bot
 
 
@@ -314,6 +315,7 @@ def test_load_config_accepts_valid_settings_and_registers_secrets(tmp_path):
     assert loaded["posting"]["spoiler_ratings"] == bot.DEFAULT_SPOILER_RATINGS
     assert loaded["posting"]["caption_template"] == bot.DEFAULT_CAPTION_TEMPLATE
     assert loaded["posting"]["max_hashtags"] == bot.DEFAULT_MAX_HASHTAGS
+    assert loaded["posting"]["prioritize_character_hashtags"] is False
     assert token not in bot.redact(f"failed with token={token}")
 
 
@@ -357,6 +359,10 @@ def test_validate_config_rejects_bad_posting_settings():
     with pytest.raises(bot.ConfigError) as exc:
         bot.validate_config(cfg(posting={"max_hashtags": -1}))
     assert "max_hashtags" in str(exc.value)
+
+    with pytest.raises(bot.ConfigError) as exc:
+        bot.validate_config(cfg(posting={"prioritize_character_hashtags": "yes"}))
+    assert "prioritize_character_hashtags" in str(exc.value)
 
     with pytest.raises(bot.ConfigError) as exc:
         bot.validate_config(cfg(posting={"spoiler": "yes"}))
@@ -403,6 +409,8 @@ def test_tracked_settings_has_expected_sections_and_blanks():
     assert settings["booru"]["danbooru"]["username"] == ""
     assert settings["booru"]["danbooru"]["api_key"] == ""
     assert settings["booru"]["searches"][0]["tags"] == []
+    assert settings["posting"]["max_hashtags"] == 10
+    assert settings["posting"]["prioritize_character_hashtags"] is False
     assert settings["media"]["max_dimension"] == 1920
     assert settings["media"]["max_file_mb"] == 8
     assert settings["media"]["jpeg_quality"] == 85
@@ -2146,3 +2154,232 @@ def test_fetch_posts_does_not_inject_download_limit(monkeypatch):
     monkeypatch.setattr(bot.requests, "get", fake_get)
     posts = bot.fetch_posts(cfg())
     assert "max_download_mb" not in posts[0]
+
+
+def test_character_hashtag_priority_is_opt_in():
+    post = {
+        "id": "1",
+        "rating": "general",
+        "source": "",
+        "tags": "solo general_one hatsune_miku general_two",
+        "character_tags": ["hatsune_miku"],
+    }
+    posting_cfg = {
+        "caption_template": "{hashtags}",
+        "max_hashtags": 2,
+        "exclude_hashtags": ["solo"],
+    }
+    assert bot.build_caption(post, posting_cfg) == "#general_one #hatsune_miku"
+
+    prioritized = {**posting_cfg, "prioritize_character_hashtags": True}
+    assert bot.build_caption(post, prioritized) == "#hatsune_miku #general_one"
+
+
+def test_character_hashtags_fill_remaining_slots():
+    post = {
+        "id": "1",
+        "rating": "general",
+        "source": "",
+        "tags": "general_one general_two general_three",
+        "character_tags": ["char_one", "char_two"],
+    }
+    posting_cfg = {
+        "caption_template": "{hashtags}",
+        "max_hashtags": 3,
+        "exclude_hashtags": [],
+        "prioritize_character_hashtags": True,
+    }
+    assert bot.build_caption(post, posting_cfg) == "#char_one #char_two #general_one"
+
+
+def test_all_character_hashtags_are_kept_above_max_hashtags():
+    post = {
+        "id": "1",
+        "rating": "general",
+        "source": "",
+        "tags": "general_one general_two",
+        "character_tags": ["char_one", "char_two", "char_three"],
+    }
+    posting_cfg = {
+        "caption_template": "{hashtags}",
+        "max_hashtags": 2,
+        "exclude_hashtags": [],
+        "prioritize_character_hashtags": True,
+    }
+    assert bot.build_caption(post, posting_cfg) == "#char_one #char_two #char_three"
+
+
+def test_character_hashtags_normalize_unsupported_punctuation():
+    post = {
+        "id": "1",
+        "rating": "general",
+        "source": "",
+        "tags": "general",
+        "character_tags": [
+            "hatsune_miku",
+            "saber_(fate)",
+            "jeanne_d'arc",
+            "foo_(bar",
+            "dup'x",
+            "dup:x",
+        ],
+    }
+    posting_cfg = {
+        "caption_template": "{hashtags}",
+        "max_hashtags": 2,
+        "exclude_hashtags": [],
+        "prioritize_character_hashtags": True,
+    }
+    caption = bot.build_caption(post, posting_cfg)
+    assert caption == ("#hatsune_miku #saber_(fate) #jeanne_d_arc #foo_bar #dup_x")
+
+
+def test_character_priority_never_overrides_disabled_hashtags():
+    post = {
+        "id": "1",
+        "rating": "general",
+        "source": "",
+        "tags": "general_one",
+        "character_tags": ["hatsune_miku"],
+    }
+    posting_cfg = {
+        "caption_template": "Title\n{hashtags}",
+        "max_hashtags": 0,
+        "exclude_hashtags": [],
+        "prioritize_character_hashtags": True,
+    }
+    assert bot.build_caption(post, posting_cfg) == "Title"
+
+
+def test_character_tag_resolution_is_skipped_when_unused_or_disabled(monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("character tag lookup should not run")
+
+    monkeypatch.setattr(bot, "resolve_character_tags", fail)
+    post = {"id": "1", "tags": "general_one"}
+    disabled = cfg(posting={"prioritize_character_hashtags": False})
+    assert bot._with_character_tags(disabled, post) is post
+
+    no_placeholder = cfg(
+        posting={
+            "prioritize_character_hashtags": True,
+            "caption_template": "{tags}",
+            "alt_text_template": "",
+        }
+    )
+    assert bot._with_character_tags(no_placeholder, post) is post
+
+    hashtags_disabled = cfg(
+        posting={
+            "prioritize_character_hashtags": True,
+            "max_hashtags": 0,
+        }
+    )
+    assert bot._with_character_tags(hashtags_disabled, post) is post
+
+
+def test_post_image_uses_prioritized_character_tags(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(
+        bot, "resolve_character_tags", lambda cfg, post: ["saber_(fate)"]
+    )
+    monkeypatch.setattr(bot, "download_image", lambda url, **k: ("/tmp/f.jpg", "f.jpg"))
+    monkeypatch.setattr(bot, "_sha256_file", lambda path: "hash")
+    monkeypatch.setattr(bot, "upload_to_misskey", lambda *a, **k: "fid")
+
+    def fake_post(file_id, text, instance_url, token, **kwargs):
+        seen["text"] = text
+        return {"createdNote": {"id": "nid"}}
+
+    monkeypatch.setattr(bot, "post_to_misskey", fake_post)
+    monkeypatch.setattr(bot.Path, "exists", lambda self: False)
+    config = cfg(
+        posting={
+            "prioritize_character_hashtags": True,
+            "caption_template": "{hashtags}",
+        }
+    )
+    post = {
+        "id": "1",
+        "file_url": "https://example.test/a.jpg",
+        "rating": "general",
+        "tags": "solo general_one",
+    }
+    assert bot.post_image(config, post) == ("nid", "fid")
+    assert seen["text"] == "#saber_(fate) #general_one"
+
+
+def test_danbooru_posts_include_character_tags():
+    provider = bot.DanbooruProvider()
+    posts = provider._extract_posts(
+        [
+            {
+                "id": 101,
+                "file_url": "https://img.test/101.jpg",
+                "tag_string": "hatsune_miku blue_sky",
+                "tag_string_character": "hatsune_miku",
+                "rating": "g",
+            }
+        ]
+    )
+    assert posts[0]["character_tags"] == ["hatsune_miku"]
+
+
+def test_gelbooru_character_tag_lookup_is_cached(monkeypatch):
+    providers._clear_tag_metadata_cache()
+    calls = []
+
+    def fake_get(url, params=None, **kwargs):
+        calls.append((url, params))
+        return FakeResponse(
+            json_data=[
+                {"name": "hatsune_miku", "type": "character"},
+                {"name": "blue_sky", "type": 0},
+                {"name": "saber", "type": 4},
+            ]
+        )
+
+    monkeypatch.setattr(providers.requests, "get", fake_get)
+    provider = providers.GelbooruProvider(api_key="k", user_id="u")
+    tags = ["hatsune_miku", "blue_sky", "saber", "missing"]
+    assert provider.resolve_character_tags(tags) == ["hatsune_miku", "saber"]
+    assert len(calls) == 1
+    url, params = calls[0]
+    assert url == "https://gelbooru.com/index.php"
+    assert params["s"] == "tag"
+    assert params["names"] == "hatsune_miku blue_sky saber missing"
+    assert params["api_key"] == "k"
+    assert params["user_id"] == "u"
+
+    assert provider.resolve_character_tags(tags) == ["hatsune_miku", "saber"]
+    assert len(calls) == 1
+
+
+def test_character_tag_lookup_failure_does_not_block_or_cache_failure(
+    monkeypatch, caplog
+):
+    providers._clear_tag_metadata_cache()
+    responses = [
+        FakeResponse(body=b"<html>oops</html>", headers={"Content-Type": "text/html"}),
+        FakeResponse(json_data=[{"name": "hatsune_miku", "type": "character"}]),
+    ]
+
+    def fake_get(url, params=None, **kwargs):
+        return responses.pop(0)
+
+    monkeypatch.setattr(providers.requests, "get", fake_get)
+    provider = providers.GelbooruProvider(api_key="k", user_id="u")
+    assert provider.resolve_character_tags(["hatsune_miku"]) == []
+    assert "continuing without character tags" in caplog.text
+    assert provider.resolve_character_tags(["hatsune_miku"]) == ["hatsune_miku"]
+
+
+def test_danbooru_character_tag_resolution_needs_no_lookup(monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("Danbooru character metadata needs no API lookup")
+
+    monkeypatch.setattr(providers.requests, "get", fail)
+    config = cfg(booru={"provider": "danbooru"})
+    post = {"tags": "solo hatsune_miku", "character_tags": ["hatsune_miku"]}
+    assert providers.resolve_character_tags(config, post) == ["hatsune_miku"]
+    assert providers.resolve_character_tags(config, {"tags": "solo"}) == []

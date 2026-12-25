@@ -229,7 +229,8 @@ If you have an old settings file, move its tags into `booru.searches`, add
 | `spoiler` | no | `false` | When `true`, add a Misskey content warning/spoiler (`NSFW`) to notes whose rating is in `spoiler_ratings`. Images are still marked sensitive independently via the drive-file `isSensitive` flag. |
 | `spoiler_ratings` | no | all sensitive ratings | Ratings that receive the note spoiler when `spoiler: true`. Any subset of `general`, `sensitive`, `questionable`, `explicit`; default `sensitive`, `questionable`, `explicit`. |
 | `caption_template` | no | `Sauce: {source}\n{hashtags}` | Caption template with placeholders `{source}`, `{hashtags}`, `{tags}`, `{rating}`, `{id}`. Lines whose placeholder is empty are omitted. |
-| `max_hashtags` | no | `10` | Maximum hashtags generated for `{hashtags}`; `0` disables them. |
+| `max_hashtags` | no | `10` | Maximum hashtags generated for `{hashtags}`; `0` disables them. When character prioritization is enabled, all character hashtags are included even if they exceed this limit. |
+| `prioritize_character_hashtags` | no | `false` | When `true`, put all character tags first as hashtags and keep every one of them, filling remaining slots with general tags. Requires hashtags to be enabled and `{hashtags}` to be used in a template. |
 | `max_caption_chars` | no | `3000` | Maximum caption length in characters; longer captions are truncated with an ellipsis. Must be a positive integer. |
 | `max_alt_text_chars` | no | `1500` | Maximum drive-file alt text length in characters; longer text is truncated. Must be a positive integer. |
 | `exclude_hashtags` | no | common metadata tags | Tag names excluded from hashtags and `{tags}`. |
@@ -276,6 +277,15 @@ Behavior:
   such as parentheses or colons are skipped.
 - `{hashtags}` is capped at `max_hashtags` entries. Set `max_hashtags: 0` to
   disable hashtags.
+- When `prioritize_character_hashtags: true`, character tags are emitted first
+  and every character hashtag is kept, even if there are more than
+  `max_hashtags`. General tags fill any remaining slots. Character tags that
+  cannot be represented verbatim as Misskey hashtags are normalized to
+  underscores. Danbooru character tags come from the post response;
+  Gelbooru/Safebooru character categories are looked up and cached, with
+  graceful fallback if the lookup fails. Explicit `exclude_hashtags` still
+  apply, and `max_hashtags: 0` or a template without `{hashtags}` still disables
+  hashtags completely.
 - If a placeholder resolves to empty, any line containing it is omitted. With
   the default template, posts without a source or usable tags won't leave empty
   `Sauce:` or hashtag lines.
