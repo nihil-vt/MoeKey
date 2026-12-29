@@ -98,44 +98,59 @@ if [ "$#" -eq 0 ]; then
   set -- install
 fi
 
-case ":$PATH:" in
-  *":$BIN_DIR:"*) exec "$MANAGER" "$@" ;;
-esac
-
 printf 'Installed MoeKey manager at %s.\n' "$MANAGER"
 rc_file=$(path_target)
+already_configured=0
+if [ -f "$rc_file" ] && grep -Fq '# >>> MoeKey PATH >>>' "$rc_file"; then
+  already_configured=1
+fi
+
 add_path=0
-case "${MOEKEY_ADD_TO_PATH:-ask}" in
-  1|true|yes)
-    add_path=1
-    ;;
-  0|false|no)
-    add_path=0
-    ;;
-  *)
-    if { exec 3<>/dev/tty; } 2>/dev/null; then
-      if [ -f "$rc_file" ] && grep -Fq '# >>> MoeKey PATH >>>' "$rc_file"; then
-        printf '%s is already configured in %s.\n' "$BIN_DIR" "$rc_file"
-      else
+if [ "$already_configured" = "0" ]; then
+  case "${MOEKEY_ADD_TO_PATH:-ask}" in
+    1|true|yes)
+      add_path=1
+      ;;
+    0|false|no)
+      add_path=0
+      ;;
+    *)
+      if { exec 3<>/dev/tty; } 2>/dev/null; then
         printf 'Add %s to PATH in %s? [Y/n]: ' "$BIN_DIR" "$rc_file" >&3
         IFS= read -r answer <&3 || answer=""
         case "$answer" in
           ""|y|Y|yes|YES) add_path=1 ;;
         esac
       fi
-    fi
-    ;;
-esac
+      ;;
+  esac
+fi
 
-if [ "$add_path" = "1" ]; then
+restart_hint() {
+  case "$rc_file" in
+    *.fish) printf 'Open a new terminal or run: exec fish\n' ;;
+    *) printf 'Restart your shell to pick up the change.\n' ;;
+  esac
+}
+
+if [ "$already_configured" = "1" ]; then
+  case ":$PATH:" in
+    *":$BIN_DIR:"*) ;;
+    *)
+      printf '%s is configured in %s, but is not active in this shell yet.\n' \
+        "$BIN_DIR" "$rc_file"
+      restart_hint
+      ;;
+  esac
+elif [ "$add_path" = "1" ]; then
   if add_to_path_file "$rc_file"; then
     printf 'Added %s to PATH in %s.\n' "$BIN_DIR" "$rc_file"
-    printf 'Restart your shell, or run:\n'
-    printf '  export PATH=%s:"$PATH"\n' "$(shell_single_quote "$BIN_DIR")"
+    restart_hint
+    printf 'Until then, run it as: %s\n' "$MANAGER"
   else
     printf '%s is already configured in %s.\n' "$BIN_DIR" "$rc_file"
   fi
-elif [ ! -f "$rc_file" ] || ! grep -Fq '# >>> MoeKey PATH >>>' "$rc_file"; then
+else
   printf 'To run "moekey" directly in future shells, add %s to your PATH\n' "$BIN_DIR"
   if [ ! -t 0 ] && [ "${MOEKEY_ADD_TO_PATH:-ask}" = "ask" ]; then
     printf '(or rerun with MOEKEY_ADD_TO_PATH=1).\n'

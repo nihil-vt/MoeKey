@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -228,6 +229,73 @@ def test_bootstrap_adds_path_when_requested_and_is_idempotent(tmp_path):
         check=False,
     )
     assert check.returncode == 0, check.stderr
+
+
+def test_bootstrap_configures_fish_even_when_bin_is_already_in_process_path(tmp_path):
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    fake_curl_path = bin_dir / "curl"
+    fake_curl_path.write_text(
+        "#!/usr/bin/env python3\n"
+        "import shutil, sys\n"
+        "out = sys.argv[sys.argv.index('-o') + 1]\n"
+        f"shutil.copyfile({str(MOEKEY)!r}, out)\n"
+    )
+    fake_curl_path.chmod(0o755)
+    target_bin = tmp_path / "local-bin"
+    xdg_config = tmp_path / "xdg-config"
+    env = base_env(tmp_path, bin_dir)
+    env.update(
+        {
+            "MOEKEY_BIN_DIR": str(target_bin),
+            "MOEKEY_ADD_TO_PATH": "1",
+            "SHELL": "/bin/fish",
+            "XDG_CONFIG_HOME": str(xdg_config),
+        }
+    )
+    # Simulate running from a process whose inherited PATH already contains
+    # the install directory, while the persistent fish config does not.
+    env["PATH"] = f"{target_bin}:{env['PATH']}"
+    result = subprocess.run(
+        ["bash", str(INSTALLER), "--help"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    fish_file = xdg_config / "fish" / "conf.d" / "moekey-path.fish"
+    assert fish_file.is_file()
+    content = fish_file.read_text()
+    assert content.count("# >>> MoeKey PATH >>>") == 1
+    assert f"fish_add_path '{target_bin}'" in content
+    assert "exec fish" in result.stdout
+
+    again = subprocess.run(
+        ["bash", str(INSTALLER), "--help"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert again.returncode == 0, again.stderr
+    assert fish_file.read_text().count("# >>> MoeKey PATH >>>") == 1
+
+    if shutil.which("fish"):
+        fish_env = {
+            "HOME": str(tmp_path / "home"),
+            "XDG_CONFIG_HOME": str(xdg_config),
+            "PATH": "/usr/bin:/bin",
+        }
+        lookup = subprocess.run(
+            ["fish", "-c", "command -v moekey"],
+            env=fish_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert lookup.returncode == 0, lookup.stderr
+        assert Path(lookup.stdout.strip()) == target_bin / "moekey"
 
 
 def test_bootstrap_does_not_edit_path_when_declined(tmp_path):
