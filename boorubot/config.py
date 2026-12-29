@@ -62,6 +62,10 @@ DEFAULT_PROVIDER_REFERERS = {
     "danbooru": "",
     "safebooru": "https://safebooru.org/",
 }
+DEFAULT_PROVIDER_USER_AGENTS = {
+    # Danbooru's CDN returns 403 for browser-like User-Agents.
+    "danbooru": "MoeKey/1.0",
+}
 VALID_VISIBILITY = {"public", "home", "followers"}
 DEFAULT_VISIBILITY = "public"
 DEFAULT_SPOILER = False
@@ -226,6 +230,9 @@ def load_config(path=None):
                 f"{settings_path}: media.providers.{provider_name} must be a mapping"
             )
         provider_cfg.setdefault("referer", referer)
+        provider_cfg.setdefault(
+            "user_agent", DEFAULT_PROVIDER_USER_AGENTS.get(provider_name, "")
+        )
 
     state_cfg.setdefault("max_file_ids", 0)
 
@@ -507,6 +514,14 @@ def validate_config(cfg):
         if not isinstance(referer, str):
             raise ConfigError(f"media.providers.{provider_name}.referer must be text")
         provider_cfg["referer"] = referer.strip()
+        provider_user_agent = provider_cfg.get(
+            "user_agent", DEFAULT_PROVIDER_USER_AGENTS.get(provider_name, "")
+        )
+        if not isinstance(provider_user_agent, str):
+            raise ConfigError(
+                f"media.providers.{provider_name}.user_agent must be text"
+            )
+        provider_cfg["user_agent"] = provider_user_agent.strip()
 
     state_cfg = cfg.setdefault("state", {})
     if not isinstance(state_cfg, dict):

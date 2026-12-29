@@ -587,6 +587,7 @@ def download_image(url, media_cfg=None, provider="gelbooru"):
     )
     if not isinstance(provider_cfg, dict):
         provider_cfg = {}
+    user_agent = provider_cfg.get("user_agent") or user_agent
     referer = provider_cfg.get("referer", DEFAULT_PROVIDER_REFERERS.get(provider, ""))
     headers = {"User-Agent": user_agent}
     if referer:

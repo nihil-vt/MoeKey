@@ -317,6 +317,7 @@ def test_load_config_accepts_valid_settings_and_registers_secrets(tmp_path):
     assert loaded["posting"]["max_hashtags"] == bot.DEFAULT_MAX_HASHTAGS
     assert loaded["posting"]["prioritize_character_hashtags"] is False
     assert loaded["media"]["providers"]["danbooru"]["referer"] == ""
+    assert loaded["media"]["providers"]["danbooru"]["user_agent"] == "MoeKey/1.0"
     assert token not in bot.redact(f"failed with token={token}")
 
 
@@ -1319,6 +1320,9 @@ def test_download_image_omits_default_danbooru_referer(monkeypatch):
         "max_download_mb": 200,
         "download_timeout_seconds": 12,
         "user_agent": "TestAgent/1.0",
+        "providers": {
+            "danbooru": {"referer": "", "user_agent": "MoeKey/1.0"},
+        },
     }
     path, name = bot.download_image(
         "https://example.test/file.mp4",
@@ -1330,7 +1334,7 @@ def test_download_image_omits_default_danbooru_referer(monkeypatch):
         assert path.endswith(".mp4")
     finally:
         Path(path).unlink(missing_ok=True)
-    assert calls[0]["headers"] == {"User-Agent": "TestAgent/1.0"}
+    assert calls[0]["headers"] == {"User-Agent": "MoeKey/1.0"}
 
 
 def test_process_video_compresses_with_ffmpeg(tmp_path, monkeypatch):

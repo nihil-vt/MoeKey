@@ -235,6 +235,7 @@ If you have an old settings file, move its tags into `booru.searches`, add
 | `download_timeout_seconds` | no | `60` | Timeout in seconds for downloading media files. Must be greater than 0. |
 | `user_agent` | no | browser-like UA | User-Agent header sent when downloading media. Must be non-empty text. |
 | `providers.<name>.referer` | no | provider site URL, empty for `danbooru` | Referer header per provider (`gelbooru`, `danbooru`, `safebooru`). Set to `""` to omit the header. Danbooru should normally stay empty because its CDN rejects requests with a Referer. |
+| `providers.<name>.user_agent` | no | `media.user_agent`, `MoeKey/1.0` for `danbooru` | Optional per-provider User-Agent override. Danbooru defaults to `MoeKey/1.0` because its CDN rejects browser-like User-Agents. Set to `""` to use `media.user_agent`. |
 
 #### How media processing works
 

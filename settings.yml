@@ -104,6 +104,8 @@ media:
     danbooru:
       # Danbooru's CDN returns 403 when a Referer header is sent.
       referer: ""
+      # Danbooru's CDN also rejects browser-like User-Agents.
+      user_agent: MoeKey/1.0
     safebooru:
       referer: https://safebooru.org/
 
