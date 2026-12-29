@@ -13,7 +13,8 @@
 
 # --- Misskey account ---
 misskey:
-  # Base URL of your Misskey instance, without /api at the end.
+  # Misskey domain or URL, without /api at the end. A bare domain defaults to
+  # https:// (for example, misskey.io becomes https://misskey.io).
   instance_url: ""
   # API token for the bot account. It needs permission to create drive files
   # and notes.

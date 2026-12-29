@@ -12,7 +12,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   safe updates, and multi-instance installs without overwriting existing files.
   The installer can add `~/.local/bin` to the shell `PATH` after confirmation,
   falls back to a local source build when the prebuilt image is unavailable,
-  and provides a review/edit wizard with masked secret input.
+  and provides a review/edit wizard with masked secret input. Misskey domains
+  are accepted without a scheme and normalized to `https://` automatically.
 - Optional `posting.prioritize_character_hashtags` to include all character
   tags first as Misskey hashtags.
 

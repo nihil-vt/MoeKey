@@ -301,6 +301,34 @@ ask_line() {
   done
 }
 
+normalize_instance_url() {
+  local raw scheme rest authority result
+  raw=$(printf '%s' "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  [ -n "$raw" ] || return 1
+  case "$raw" in
+    *[[:space:]]*|*\?*|*\#*) return 1 ;;
+  esac
+  case "$raw" in
+    *://*) ;;
+    //*) raw="https:${raw}" ;;
+    *) raw="https://${raw}" ;;
+  esac
+  scheme=$(printf '%s' "$raw" | sed 's/^\([A-Za-z][A-Za-z0-9+.-]*\):\/\/.*/\1/' | tr 'A-Z' 'a-z')
+  case "$scheme" in
+    http|https) ;;
+    *) return 1 ;;
+  esac
+  rest=${raw#*://}
+  [ -n "$rest" ] || return 1
+  authority=${rest%%/*}
+  [ -n "$authority" ] || return 1
+  result="${scheme}://${rest}"
+  while [ "${result%/}" != "$result" ]; do
+    result=${result%/}
+  done
+  printf '%s' "$result"
+}
+
 normalize_provider() {
   local value
   value=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | sed 's/^ *//; s/ *$//')
@@ -331,16 +359,14 @@ fill_tags_array() {
 }
 
 ask_instance_url() {
-  local value
+  local value normalized
   while true; do
-    value=$(ask_line "Misskey instance URL (e.g. https://misskey.io): " 0) || return 1
-    case "$value" in
-      http://*|https://*)
-        INSTANCE_URL="$value"
-        return 0
-        ;;
-    esac
-    printf 'URL must start with http:// or https://.\n' >&3
+    value=$(ask_line "Misskey domain or URL (e.g. loli.rodeo): " 0) || return 1
+    if normalized=$(normalize_instance_url "$value"); then
+      INSTANCE_URL="$normalized"
+      return 0
+    fi
+    printf 'Enter a valid domain or http(s) URL.\n' >&3
   done
 }
 
@@ -526,11 +552,10 @@ require_env_value() {
 }
 
 collect_noninteractive_settings() {
-  INSTANCE_URL=$(require_env_value MOEKEY_INSTANCE_URL)
-  case "$INSTANCE_URL" in
-    http://*|https://*) ;;
-    *) die "misskey.instance_url must start with http:// or https://." ;;
-  esac
+  local raw
+  raw=$(require_env_value MOEKEY_INSTANCE_URL)
+  INSTANCE_URL=$(normalize_instance_url "$raw") ||
+    die "MOEKEY_INSTANCE_URL must be a valid domain or http(s) URL."
   TOKEN_VALUE=$(require_env_value MOEKEY_TOKEN)
 
   PROVIDER=$(printenv MOEKEY_PROVIDER 2>/dev/null || true)
@@ -560,7 +585,6 @@ collect_noninteractive_settings() {
     DANBOORU_API_KEY=""
   fi
 
-  local raw
   raw=$(require_env_value MOEKEY_SEARCH_TAGS)
   SEARCH_TAGS_RAW=$(normalize_search_tags "$raw") ||
     die "At least one search tag is required."
@@ -570,10 +594,8 @@ collect_noninteractive_settings() {
 collect_interactive_settings() {
   INSTANCE_URL=$(printenv MOEKEY_INSTANCE_URL 2>/dev/null || true)
   if [ -n "$INSTANCE_URL" ]; then
-    case "$INSTANCE_URL" in
-      http://*|https://*) ;;
-      *) die "MOEKEY_INSTANCE_URL must start with http:// or https://." ;;
-    esac
+    INSTANCE_URL=$(normalize_instance_url "$INSTANCE_URL") ||
+      die "MOEKEY_INSTANCE_URL must be a valid domain or http(s) URL."
   else
     ask_instance_url || return 1
   fi

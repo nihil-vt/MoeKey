@@ -448,6 +448,24 @@ def test_noninteractive_install_creates_private_config_and_starts(tmp_path):
     assert "token-with-'quote" not in flat_calls
 
 
+def test_install_normalizes_bare_instance_domain(tmp_path):
+    env = install_env(tmp_path, MOEKEY_INSTANCE_URL="misskey.test/")
+    result = run_moekey(tmp_path, "install", env=env)
+    assert result.returncode == 0, result.stderr
+    config_file = tmp_path / "moekey-home" / "default" / "config" / "settings.yml"
+    loaded = bot.load_config(config_file)
+    bot.validate_config(loaded)
+    assert loaded["misskey"]["instance_url"] == "https://misskey.test"
+
+
+def test_installer_rejects_invalid_instance_domain(tmp_path):
+    env = install_env(tmp_path, MOEKEY_INSTANCE_URL="ftp://invalid.example")
+    result = run_moekey(tmp_path, "install", env=env)
+    assert result.returncode != 0
+    assert "MOEKEY_INSTANCE_URL" in result.stderr
+    assert not (tmp_path / "moekey-home" / "default").exists()
+
+
 def test_install_preserves_existing_instance_directory(tmp_path):
     instance_dir = tmp_path / "moekey-home" / "default"
     config_file = instance_dir / "config" / "settings.yml"
@@ -715,11 +733,11 @@ def test_interactive_wizard_masks_edits_and_confirms(tmp_path):
     env = {"MOEKEY_HOME": str(tmp_path / "moekey-home")}
     session = spawn_moekey(tmp_path, "install", env=env)
     try:
-        session.expect("Misskey instance URL")
-        session.send_line("not-a-url")
-        session.expect("URL must start with http:// or https://.")
-        session.expect("Misskey instance URL")
-        session.send_line("https://misskey.test")
+        session.expect("Misskey domain or URL")
+        session.send_line("ftp://not-http.example")
+        session.expect("Enter a valid domain or http(s) URL.")
+        session.expect("Misskey domain or URL")
+        session.send_line("misskey.test/")
         session.expect("Misskey bot API token:")
         # Type an extra character, erase it with Backspace, then Enter.
         session.send("MyTok_123x\x7f\n")
@@ -742,6 +760,7 @@ def test_interactive_wizard_masks_edits_and_confirms(tmp_path):
 
         review = session.expect("Choice:")
         assert "Review MoeKey configuration" in review
+        assert "https://misskey.test" in review
         assert "MyTok_123" not in review
         assert "APIKey_456" not in review
         assert "*********" in review
@@ -777,6 +796,7 @@ def test_interactive_wizard_masks_edits_and_confirms(tmp_path):
     config_file = tmp_path / "moekey-home" / "default" / "config" / "settings.yml"
     loaded = bot.load_config(config_file)
     bot.validate_config(loaded)
+    assert loaded["misskey"]["instance_url"] == "https://misskey.test"
     assert loaded["misskey"]["token"] == "NewTok_789"
     assert loaded["booru"]["provider"] == "danbooru"
     assert loaded["booru"]["danbooru"]["username"] == "alice"

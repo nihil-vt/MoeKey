@@ -3,6 +3,7 @@ import os
 import re
 import string
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import yaml
 
@@ -100,6 +101,27 @@ class ConfigError(Exception):
     """Raised when settings cannot be loaded or are invalid."""
 
 
+def normalize_instance_url(value):
+    """Normalize a Misskey domain or URL, defaulting to HTTPS."""
+    if not isinstance(value, str):
+        raise ValueError("instance URL must be text")
+    raw = value.strip()
+    if not raw:
+        raise ValueError("instance URL is empty")
+    if any(char.isspace() for char in raw):
+        raise ValueError("instance URL must not contain whitespace")
+    if "?" in raw or "#" in raw:
+        raise ValueError("instance URL must not contain a query or fragment")
+    if "://" not in raw:
+        raw = "https://" + raw.lstrip("/")
+    parsed = urlsplit(raw)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("instance URL must be an http(s) URL")
+    path = parsed.path.rstrip("/")
+    return urlunsplit((scheme, parsed.netloc, path, "", ""))
+
+
 def _clean_provider_credential(section_data, key, section_name):
     value = section_data.get(key)
     if value is None:
@@ -166,6 +188,11 @@ def load_config(path=None):
     misskey_token = require("misskey", misskey, "token", "your Misskey API token")
     register_secret(misskey_token)
     misskey["token"] = misskey_token
+    if isinstance(misskey.get("instance_url"), str) and misskey["instance_url"].strip():
+        try:
+            misskey["instance_url"] = normalize_instance_url(misskey["instance_url"])
+        except ValueError:
+            pass
 
     provider = booru.setdefault("provider", "gelbooru")
     if not isinstance(provider, str):
@@ -346,19 +373,22 @@ def _validate_positive_int(value, field_name):
 
 
 def validate_config(cfg):
-    url = cfg["misskey"].get("instance_url", "")
-    if not isinstance(url, str) or not url.strip():
+    raw_url = cfg["misskey"].get("instance_url", "")
+    if not isinstance(raw_url, str) or not raw_url.strip():
         raise ConfigError(
             "misskey.instance_url is not set\n"
-            "Set it to your Misskey URL, e.g. https://misskey.io"
+            "Set it to your Misskey domain or URL, e.g. misskey.io"
         )
-    if not url.startswith(("http://", "https://")):
-        raise ConfigError("misskey.instance_url must be an http(s) URL")
-    if url.rstrip("/") == EXAMPLE_INSTANCE_URL:
+    try:
+        url = normalize_instance_url(raw_url)
+    except ValueError as e:
+        raise ConfigError("misskey.instance_url must be a domain or http(s) URL") from e
+    if url == EXAMPLE_INSTANCE_URL:
         raise ConfigError(
             "misskey.instance_url is still the example value\n"
-            "Set it to your Misskey instance URL, e.g. https://misskey.io"
+            "Set it to your Misskey instance domain or URL, e.g. misskey.io"
         )
+    cfg["misskey"]["instance_url"] = url
 
     booru = cfg.get("booru")
     if not isinstance(booru, dict):

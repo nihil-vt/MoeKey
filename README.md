@@ -13,9 +13,10 @@ curl -fsSL https://raw.githubusercontent.com/nihil-vt/MoeKey/main/install.sh | b
 The installer asks for your Misskey details, booru provider credentials, and
 search tags using a reviewable wizard: secrets are shown as `*` while typing,
 and before anything is written you can reveal/hide secrets or edit any answer
-without restarting. Once confirmed, it writes a private configuration directory
-under `~/.moekey/<name>`, validates the settings, pulls or builds the image, and
-starts the bot.
+without restarting. Misskey can be entered as a plain domain such as
+`loli.rodeo`; HTTPS and clean trailing slashes are applied automatically. Once
+confirmed, it writes a private configuration directory under `~/.moekey/<name>`,
+validates the settings, pulls or builds the image, and starts the bot.
 
 If an existing MoeKey bot is detected, the installer **does not overwrite or
 restart it**. It lists what it found and shows the management commands instead.
@@ -189,7 +190,7 @@ credential fields.
 
 | Setting | Required | Default | Meaning |
 | --- | --- | --- | --- |
-| `instance_url` | yes | — | Base URL of your Misskey instance, without `/api` at the end. Must start with `http://` or `https://`. |
+| `instance_url` | yes | — | Misskey domain or base URL, without `/api` at the end. A bare domain defaults to `https://`, and trailing slashes are removed. |
 | `token` | yes | — | API token for the bot account. Needs permission to create drive files and notes. |
 
 ### `booru`

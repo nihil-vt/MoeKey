@@ -349,6 +349,23 @@ def test_validate_config_rejects_example_values():
     assert "misskey.instance_url" in str(exc.value)
 
 
+def test_validate_config_normalizes_instance_domain_or_url():
+    cases = [
+        ("misskey.test", "https://misskey.test"),
+        ("misskey.test/", "https://misskey.test"),
+        ("http://localhost:3000/", "http://localhost:3000"),
+        ("https://misskey.test/misskey/", "https://misskey.test/misskey"),
+    ]
+    for raw, expected in cases:
+        config = cfg(misskey={"instance_url": raw, "token": "t"})
+        bot.validate_config(config)
+        assert config["misskey"]["instance_url"] == expected
+
+    for bad in ("ftp://not-http.test", "https://", "not a url", "https://x/?q=1"):
+        with pytest.raises(bot.ConfigError):
+            bot.validate_config(cfg(misskey={"instance_url": bad, "token": "t"}))
+
+
 def test_validate_config_rejects_bad_posting_settings():
     with pytest.raises(bot.ConfigError) as exc:
         bot.validate_config(cfg(posting={"visibility": "secret"}))
