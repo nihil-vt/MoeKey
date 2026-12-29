@@ -46,8 +46,11 @@ Compose bots are also listed and can be started, stopped, restarted, and viewed
 without changing their files, configuration, or volumes. Automatic `update` is
 limited to bots created by `moekey install`.
 
-The GHCR image must be public for unauthenticated installs. If it is private,
-run `docker login ghcr.io` before installing.
+If the published image cannot be pulled (for example because the GHCR package
+is private), the installer automatically downloads the MoeKey source and builds
+the image locally. That fallback needs `curl`, `tar`, and Docker. Set
+`MOEKEY_BUILD_FROM_SOURCE=1` to skip the registry pull and always build locally.
+Bots installed this way are rebuilt from source by `moekey update`.
 
 ## Manual install (Docker Compose)
 

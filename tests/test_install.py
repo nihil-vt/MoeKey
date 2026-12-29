@@ -64,6 +64,8 @@ if cmd == "inspect":
     sys.exit(0)
 if cmd == "pull":
     sys.exit(1 if state.get("fail_pull") else 0)
+if cmd == "build":
+    sys.exit(1 if state.get("fail_build") else 0)
 if cmd == "run":
     sys.exit(1 if state.get("fail_run") else 0)
 if cmd == "compose":
@@ -451,16 +453,66 @@ def test_install_cleans_new_directory_when_validation_fails(tmp_path):
     assert not any(call[0] == "compose" and "up" in call for call in calls)
 
 
-def test_install_pull_failure_leaves_no_files(tmp_path):
+def test_install_pull_failure_leaves_no_files_when_build_also_fails(tmp_path):
+    env = install_env(tmp_path, MOEKEY_SOURCE_DIR=str(REPO))
     result = run_moekey(
         tmp_path,
         "install",
-        env=install_env(tmp_path),
-        state={"fail_pull": True},
+        env=env,
+        state={"fail_pull": True, "fail_build": True},
     )
     assert result.returncode != 0
     assert not (tmp_path / "moekey-home" / "default").exists()
-    assert "GHCR package" in result.stderr
+    assert "local source build failed" in result.stderr
+
+
+def test_install_falls_back_to_local_source_build_when_pull_denied(tmp_path):
+    env = install_env(
+        tmp_path,
+        MOEKEY_SOURCE_DIR=str(REPO),
+        MOEKEY_REF="main",
+    )
+    result = run_moekey(
+        tmp_path,
+        "install",
+        env=env,
+        state={"fail_pull": True},
+    )
+    assert result.returncode == 0, result.stderr
+    instance_dir = tmp_path / "moekey-home" / "default"
+    assert (instance_dir / "image").read_text().strip() == "moekey-local:default"
+    assert (instance_dir / "source_ref").read_text().strip() == "main"
+    assert (
+        "image: 'moekey-local:default'"
+        in (instance_dir / "docker-compose.yml").read_text()
+    )
+    calls = docker_calls(tmp_path)
+    assert any(call[0] == "pull" for call in calls)
+    builds = [call for call in calls if call[0] == "build"]
+    assert len(builds) == 1
+    assert builds[0][:3] == ["build", "-t", "moekey-local:default"]
+    assert any(call[0] == "compose" and "up" in call for call in calls)
+
+
+def test_managed_local_build_update_rebuilds_without_pull(tmp_path):
+    state, instance_dir, config_file = managed_state(tmp_path)
+    (instance_dir / "image").write_text("moekey-local:default\n")
+    (instance_dir / "source_ref").write_text("v0.1.0\n")
+    before = config_file.read_bytes()
+    result = run_moekey(
+        tmp_path,
+        "update",
+        env={"MOEKEY_SOURCE_DIR": str(REPO)},
+        state=state,
+    )
+    assert result.returncode == 0, result.stderr
+    assert config_file.read_bytes() == before
+    calls = docker_calls(tmp_path)
+    assert not any(call[0] == "pull" for call in calls)
+    builds = [call for call in calls if call[0] == "build"]
+    assert len(builds) == 1
+    assert builds[0][:3] == ["build", "-t", "moekey-local:default"]
+    assert any(call[0] == "compose" and "up" in call for call in calls)
 
 
 def test_list_and_lifecycle_commands_for_existing_container(tmp_path):

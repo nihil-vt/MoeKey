@@ -4,6 +4,8 @@ set -euo pipefail
 
 MOEKEY_HOME="${MOEKEY_HOME:-$HOME/.moekey}"
 DEFAULT_IMAGE="${MOEKEY_IMAGE:-ghcr.io/nihil-vt/moekey:latest}"
+SOURCE_REPO="${MOEKEY_REPO:-nihil-vt/MoeKey}"
+SOURCE_REF="${MOEKEY_REF:-main}"
 DEFAULT_CONTAINER="misskey-booru-bot"
 
 T_KIND=""
@@ -334,6 +336,48 @@ compose_for_dir() {
   (cd "$dir" && docker compose -f "$dir/docker-compose.yml" "$@")
 }
 
+build_local_image() {
+  local tag="$1" ref="$2" tmp="" src=""
+  if [ -n "${MOEKEY_SOURCE_DIR:-}" ]; then
+    src="$MOEKEY_SOURCE_DIR"
+    [ -d "$src" ] || {
+      printf 'Error: MOEKEY_SOURCE_DIR is not a directory: %s\n' "$src" >&2
+      return 1
+    }
+  else
+    command -v curl >/dev/null 2>&1 || {
+      printf 'Error: curl is required to build MoeKey from source.\n' >&2
+      return 1
+    }
+    command -v tar >/dev/null 2>&1 || {
+      printf 'Error: tar is required to build MoeKey from source.\n' >&2
+      return 1
+    }
+    local url="${MOEKEY_SOURCE_URL:-https://github.com/${SOURCE_REPO}/archive/${ref}.tar.gz}"
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/moekey-source.XXXXXX")
+    if ! curl -fsSL -o "$tmp/source.tar.gz" "$url"; then
+      rm -rf -- "$tmp"
+      printf 'Error: could not download source from %s\n' "$url" >&2
+      return 1
+    fi
+    mkdir -p "$tmp/src"
+    if ! tar -xzf "$tmp/source.tar.gz" -C "$tmp/src" --strip-components=1; then
+      rm -rf -- "$tmp"
+      printf 'Error: could not extract source archive from %s\n' "$url" >&2
+      return 1
+    fi
+    src="$tmp/src"
+  fi
+
+  printf 'Building %s from %s (%s)...\n' "$tag" "$SOURCE_REPO" "$ref"
+  if ! docker build -t "$tag" "$src"; then
+    [ -n "$tmp" ] && rm -rf -- "$tmp"
+    return 1
+  fi
+  [ -n "$tmp" ] && rm -rf -- "$tmp"
+  return 0
+}
+
 install_bot() {
   local instance_name="default"
   while [ "$#" -gt 0 ]; do
@@ -408,8 +452,29 @@ install_bot() {
     die "A container named $container_name already exists; choose another --name."
   fi
 
-  docker pull "$image" ||
-    die "Could not pull $image. Make sure the GHCR package is public or run 'docker login ghcr.io' first."
+  local used_local_build=0
+  if [ "${MOEKEY_BUILD_FROM_SOURCE:-0}" = "1" ]; then
+    used_local_build=1
+  else
+    local pull_output pull_ok=0
+    if pull_output=$(docker pull "$image" 2>&1); then
+      pull_ok=1
+    fi
+    if [ "$pull_ok" = "0" ]; then
+      if [ "$image" = "$DEFAULT_IMAGE" ]; then
+        printf 'Prebuilt image unavailable; building MoeKey from source instead.\n' >&2
+        used_local_build=1
+      else
+        printf '%s\n' "$pull_output" >&2
+        die "Could not pull $image. Make sure the image is accessible or run 'docker login' first."
+      fi
+    fi
+  fi
+  if [ "$used_local_build" = "1" ]; then
+    image="moekey-local:$instance_name"
+    build_local_image "$image" "$SOURCE_REF" ||
+      die "Could not pull $DEFAULT_IMAGE and the local source build failed. Make the GHCR package public or run 'docker login ghcr.io' first, then retry."
+  fi
 
   local config_dir="$target_dir/config"
   local data_dir="$target_dir/data"
@@ -484,6 +549,10 @@ install_bot() {
   chmod 600 "$compose_file"
   printf '%s\n' "$image" >"$target_dir/image"
   chmod 600 "$target_dir/image"
+  if [ "$used_local_build" = "1" ]; then
+    printf '%s\n' "$SOURCE_REF" >"$target_dir/source_ref"
+    chmod 600 "$target_dir/source_ref"
+  fi
 
   validate_existing_config "$image" "$config_dir" "$config_file" ||
     die "Generated settings failed validation. No bot was started."
@@ -610,9 +679,21 @@ update_bot() {
   local image
   image=$(cat "$dir/image" 2>/dev/null || true)
   image=${image:-$DEFAULT_IMAGE}
-
-  printf 'Pulling %s...\n' "$image"
-  docker pull "$image" || die "Image pull failed. The existing bot was not changed."
+  if [ -f "$dir/source_ref" ]; then
+    local source_ref
+    source_ref=$(cat "$dir/source_ref" 2>/dev/null || true)
+    source_ref=${source_ref:-$SOURCE_REF}
+    case "$image" in
+      moekey-local:*) ;;
+      *) image="moekey-local:$T_NAME" ;;
+    esac
+    printf 'Rebuilding %s from source (%s)...\n' "$image" "$source_ref"
+    build_local_image "$image" "$source_ref" ||
+      die "Source rebuild failed. The existing bot was not changed."
+  else
+    printf 'Pulling %s...\n' "$image"
+    docker pull "$image" || die "Image pull failed. The existing bot was not changed."
+  fi
 
   printf 'Validating existing settings with the new image...\n'
   validate_existing_config "$image" "$config_dir" "$config_file" ||
