@@ -234,7 +234,7 @@ If you have an old settings file, move its tags into `booru.searches`, add
 | `max_download_mb` | no | `200` | High safety ceiling for downloads. Normal large files are still downloaded and compressed; only files above this ceiling are rejected. Must be at least `max_file_mb`. |
 | `download_timeout_seconds` | no | `60` | Timeout in seconds for downloading media files. Must be greater than 0. |
 | `user_agent` | no | browser-like UA | User-Agent header sent when downloading media. Must be non-empty text. |
-| `providers.<name>.referer` | no | provider site URL | Referer header per provider (`gelbooru`, `danbooru`, `safebooru`). Set to `""` to omit the header. |
+| `providers.<name>.referer` | no | provider site URL, empty for `danbooru` | Referer header per provider (`gelbooru`, `danbooru`, `safebooru`). Set to `""` to omit the header. Danbooru should normally stay empty because its CDN rejects requests with a Referer. |
 
 #### How media processing works
 

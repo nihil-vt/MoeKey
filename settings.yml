@@ -102,7 +102,8 @@ media:
     gelbooru:
       referer: https://gelbooru.com/
     danbooru:
-      referer: https://danbooru.donmai.us/
+      # Danbooru's CDN returns 403 when a Referer header is sent.
+      referer: ""
     safebooru:
       referer: https://safebooru.org/
 

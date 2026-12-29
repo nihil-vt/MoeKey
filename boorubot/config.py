@@ -58,7 +58,8 @@ DEFAULT_USER_AGENT = (
 )
 DEFAULT_PROVIDER_REFERERS = {
     "gelbooru": "https://gelbooru.com/",
-    "danbooru": "https://danbooru.donmai.us/",
+    # Danbooru's CDN rejects requests that include a Referer header.
+    "danbooru": "",
     "safebooru": "https://safebooru.org/",
 }
 VALID_VISIBILITY = {"public", "home", "followers"}

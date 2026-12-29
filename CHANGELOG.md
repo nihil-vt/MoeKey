@@ -17,6 +17,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Danbooru downloads no longer send a `Referer` header by default, avoiding
+  403 responses from the Danbooru CDN.
 - CI gitleaks installation now downloads the archive under the filename expected
   by the published checksum file.
 
