@@ -183,6 +183,85 @@ def test_bootstrap_installs_manager_and_forwards_args(tmp_path):
     assert installed.is_file()
     assert os.access(installed, os.X_OK)
     assert "Usage: moekey" in result.stdout
+    assert not (tmp_path / "home" / ".bashrc").exists()
+
+
+def test_bootstrap_adds_path_when_requested_and_is_idempotent(tmp_path):
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    fake_curl_path = bin_dir / "curl"
+    fake_curl_path.write_text(
+        "#!/usr/bin/env python3\n"
+        "import shutil, sys\n"
+        "out = sys.argv[sys.argv.index('-o') + 1]\n"
+        f"shutil.copyfile({str(MOEKEY)!r}, out)\n"
+    )
+    fake_curl_path.chmod(0o755)
+    target_bin = tmp_path / "local bin's dir"
+    env = base_env(tmp_path, bin_dir)
+    env.update(
+        {
+            "MOEKEY_BIN_DIR": str(target_bin),
+            "MOEKEY_ADD_TO_PATH": "1",
+            "SHELL": "/bin/bash",
+        }
+    )
+    for _ in range(2):
+        result = subprocess.run(
+            ["bash", str(INSTALLER), "--help"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+
+    bashrc = tmp_path / "home" / ".bashrc"
+    content = bashrc.read_text()
+    assert content.count("# >>> MoeKey PATH >>>") == 1
+    assert "export PATH=" in content
+    assert "local bin" in content
+    check = subprocess.run(
+        ["bash", "-n", str(bashrc)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert check.returncode == 0, check.stderr
+
+
+def test_bootstrap_does_not_edit_path_when_declined(tmp_path):
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    fake_curl_path = bin_dir / "curl"
+    fake_curl_path.write_text(
+        "#!/usr/bin/env python3\n"
+        "import shutil, sys\n"
+        "out = sys.argv[sys.argv.index('-o') + 1]\n"
+        f"shutil.copyfile({str(MOEKEY)!r}, out)\n"
+    )
+    fake_curl_path.chmod(0o755)
+    target_bin = tmp_path / "local-bin"
+    bashrc = tmp_path / "home" / ".bashrc"
+    bashrc.parent.mkdir(parents=True)
+    bashrc.write_text("# existing\n")
+    env = base_env(tmp_path, bin_dir)
+    env.update(
+        {
+            "MOEKEY_BIN_DIR": str(target_bin),
+            "MOEKEY_ADD_TO_PATH": "0",
+            "SHELL": "/bin/bash",
+        }
+    )
+    result = subprocess.run(
+        ["bash", str(INSTALLER), "--help"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert bashrc.read_text() == "# existing\n"
 
 
 def test_noninteractive_install_creates_private_config_and_starts(tmp_path):

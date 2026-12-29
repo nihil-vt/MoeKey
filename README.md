@@ -25,7 +25,10 @@ moekey install --name second-bot
 
 ### Managing bots
 
-The bootstrap installs a small `moekey` command in `~/.local/bin`:
+The bootstrap installs a small `moekey` command in `~/.local/bin`. If that
+directory is not already on your `PATH`, it offers to add it to your shell
+startup file (bash, zsh, fish, or `.profile`); noninteractive installs can set
+`MOEKEY_ADD_TO_PATH=1` to do this automatically.
 
 ```bash
 moekey list                 # Show discovered bots and config paths

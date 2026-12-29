@@ -10,6 +10,7 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - One-command installer (`install.sh`) plus `moekey` manager CLI for new and
   existing Docker bots, including discovery, status, logs, start/stop/restart,
   safe updates, and multi-instance installs without overwriting existing files.
+  The installer can add `~/.local/bin` to the shell `PATH` after confirmation.
 - Optional `posting.prioritize_character_hashtags` to include all character
   tags first as Misskey hashtags.
 
