@@ -1,9 +1,12 @@
 import json
 import os
+import pty
+import select
 import shutil
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -147,6 +150,74 @@ def docker_calls(tmp_path):
     if not log.exists():
         return []
     return [json.loads(line) for line in log.read_text().splitlines() if line]
+
+
+class PtySession:
+    def __init__(self, args, env):
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            os.execvpe(args[0], args, env)
+        self.buffer = b""
+        self.pos = 0
+
+    def _read_available(self, timeout):
+        ready, _, _ = select.select([self.fd], [], [], timeout)
+        if not ready:
+            return
+        try:
+            data = os.read(self.fd, 4096)
+        except OSError:
+            return
+        if data:
+            self.buffer += data
+
+    def expect(self, marker, timeout=10):
+        target = marker.encode()
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            index = self.buffer.find(target, self.pos)
+            if index != -1:
+                chunk = self.buffer[self.pos : index + len(target)]
+                self.pos = index + len(target)
+                return chunk.decode("utf-8", "replace")
+            self._read_available(0.1)
+        transcript = self.buffer[self.pos :].decode("utf-8", "replace")
+        raise AssertionError(
+            f"Timed out waiting for {marker!r}; remaining output:\n{transcript}"
+        )
+
+    def send(self, text):
+        os.write(self.fd, text.encode())
+
+    def send_line(self, text=""):
+        self.send(text + "\n")
+
+    def wait(self, timeout=20):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            self._read_available(0.05)
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                self._read_available(0.05)
+                return os.waitstatus_to_exitcode(status)
+        raise AssertionError(
+            "Timed out waiting for process to exit; output:\n"
+            + self.buffer[self.pos :].decode("utf-8", "replace")
+        )
+
+    def close(self):
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
+
+
+def spawn_moekey(tmp_path, *args, env=None):
+    bin_dir = make_fake_docker(tmp_path)
+    run_env = base_env(tmp_path, bin_dir, state={})
+    if env:
+        run_env.update(env)
+    return PtySession(["bash", str(MOEKEY), *args], run_env)
 
 
 def test_shell_scripts_parse():
@@ -637,6 +708,105 @@ def test_managed_update_stops_before_recreate_when_validation_fails(tmp_path):
     calls = docker_calls(tmp_path)
     assert any(call[0] == "pull" for call in calls)
     assert any(call[0] == "run" for call in calls)
+    assert not any(call[0] == "compose" and "up" in call for call in calls)
+
+
+def test_interactive_wizard_masks_edits_and_confirms(tmp_path):
+    env = {"MOEKEY_HOME": str(tmp_path / "moekey-home")}
+    session = spawn_moekey(tmp_path, "install", env=env)
+    try:
+        session.expect("Misskey instance URL")
+        session.send_line("not-a-url")
+        session.expect("URL must start with http:// or https://.")
+        session.expect("Misskey instance URL")
+        session.send_line("https://misskey.test")
+        session.expect("Misskey bot API token:")
+        # Type an extra character, erase it with Backspace, then Enter.
+        session.send("MyTok_123x\x7f\n")
+        chunk = session.expect("Booru provider")
+        assert "MyTok_123x" not in chunk
+        assert "*********" in chunk
+
+        session.send_line("invalid")
+        session.expect("Provider must be gelbooru, danbooru, or safebooru.")
+        session.expect("Booru provider")
+        session.send_line("danbooru")
+        session.expect("Danbooru username")
+        session.send_line("alice")
+        session.expect("Danbooru API key")
+        session.send("APIKey_456x\x7f\n")
+        chunk = session.expect("Search tags")
+        assert "APIKey_456x" not in chunk
+        assert "*********" in chunk
+        session.send_line("oshino_shinobu")
+
+        review = session.expect("Choice:")
+        assert "Review MoeKey configuration" in review
+        assert "MyTok_123" not in review
+        assert "APIKey_456" not in review
+        assert "*********" in review
+        assert "oshino_shinobu" in review
+
+        session.send_line("s")
+        revealed = session.expect("Choice:")
+        assert "MyTok_123" in revealed
+        assert "APIKey_456" in revealed
+
+        session.send_line("s")
+        hidden = session.expect("Choice:")
+        assert "MyTok_123" not in hidden
+        assert "APIKey_456" not in hidden
+
+        session.send_line("2")
+        session.expect("Misskey bot API token:")
+        session.send_line("NewTok_789")
+        review = session.expect("Choice:")
+        assert "NewTok_789" not in review
+
+        session.send_line("5")
+        session.expect("Search tags")
+        session.send_line("cat, dog")
+        review = session.expect("Choice:")
+        assert "cat dog" in review
+        session.send_line("y")
+        code = session.wait()
+        assert code == 0
+    finally:
+        session.close()
+
+    config_file = tmp_path / "moekey-home" / "default" / "config" / "settings.yml"
+    loaded = bot.load_config(config_file)
+    bot.validate_config(loaded)
+    assert loaded["misskey"]["token"] == "NewTok_789"
+    assert loaded["booru"]["provider"] == "danbooru"
+    assert loaded["booru"]["danbooru"]["username"] == "alice"
+    assert loaded["booru"]["danbooru"]["api_key"] == "APIKey_456"
+    assert loaded["booru"]["searches"][0]["tags"] == ["cat", "dog"]
+
+
+def test_interactive_review_cancel_writes_nothing(tmp_path):
+    env = {
+        "MOEKEY_HOME": str(tmp_path / "moekey-home"),
+        "MOEKEY_INSTANCE_URL": "https://misskey.test",
+        "MOEKEY_TOKEN": "CancelToken_123",
+        "MOEKEY_PROVIDER": "safebooru",
+        "MOEKEY_SEARCH_TAGS": "cat",
+    }
+    session = spawn_moekey(tmp_path, "install", env=env)
+    try:
+        review = session.expect("Choice:")
+        assert "CancelToken_123" not in review
+        assert "*********" in review
+        session.send_line("q")
+        code = session.wait()
+        assert code == 0
+        output = session.buffer.decode("utf-8", "replace")
+        assert "Installation cancelled. No files were changed." in output
+    finally:
+        session.close()
+    assert not (tmp_path / "moekey-home" / "default").exists()
+    calls = docker_calls(tmp_path)
+    assert not any(call[0] in {"pull", "run"} for call in calls)
     assert not any(call[0] == "compose" and "up" in call for call in calls)
 
 

@@ -236,46 +236,409 @@ validate_existing_config() {
     "$image" python bot.py --check
 }
 
-prompt_required() {
-  local var="$1" label="$2" secret="${3:-0}" value
-  value=$(printenv "$var" 2>/dev/null || true)
-  if [ -n "$value" ]; then
+read_masked_value() {
+  local prompt="$1"
+  (
+    local old_stty value="" char i
+    old_stty=$(stty -g <&3 2>/dev/null || true)
+    restore_tty() {
+      if [ -n "$old_stty" ]; then
+        stty "$old_stty" <&3 2>/dev/null || true
+      else
+        stty echo <&3 2>/dev/null || true
+      fi
+    }
+    trap restore_tty EXIT INT TERM
+    stty -echo <&3 2>/dev/null || true
+    printf '%s' "$prompt" >&3
+    while true; do
+      char=""
+      IFS= read -r -n1 char <&3 || {
+        [ -n "$char" ] || break
+      }
+      case "$char" in
+        "")
+          printf '\n' >&3
+          break
+          ;;
+        $'\x7f'|$'\b')
+          if [ -n "$value" ]; then
+            value=${value%?}
+            printf '\b \b' >&3
+          fi
+          ;;
+        $'\x15')
+          i=${#value}
+          while [ "$i" -gt 0 ]; do
+            printf '\b \b' >&3
+            i=$((i - 1))
+          done
+          value=""
+          ;;
+        *)
+          value+="$char"
+          printf '*' >&3
+          ;;
+      esac
+    done
+    restore_tty
+    trap - EXIT INT TERM
     printf '%s' "$value"
-    return
-  fi
-  [ "${HAVE_TTY:-0}" = "1" ] ||
-    die "Missing $var. Set $var for a noninteractive install."
-  if [ "$secret" = "1" ]; then
-    printf '%s: ' "$label" >&3
-    IFS= read -r -s value <&3 || die "Could not read $label."
-    printf '\n' >&3
+  )
+}
+
+ask_line() {
+  local prompt="$1" allow_empty="${2:-0}" value
+  while true; do
+    printf '%s' "$prompt" >&3
+    IFS= read -r value <&3 || return 1
+    if [ -z "$value" ] && [ "$allow_empty" = "0" ]; then
+      printf 'Value is required.\n' >&3
+      continue
+    fi
+    printf '%s' "$value"
+    return 0
+  done
+}
+
+normalize_provider() {
+  local value
+  value=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | sed 's/^ *//; s/ *$//')
+  case "$value" in
+    1|gelbooru) printf 'gelbooru' ;;
+    2|danbooru) printf 'danbooru' ;;
+    3|safebooru) printf 'safebooru' ;;
+    *) return 1 ;;
+  esac
+}
+
+normalize_search_tags() {
+  local normalized
+  normalized=$(printf '%s' "$1" | tr ',' ' ' | tr -s '[:space:]' ' ' | sed 's/^ *//; s/ *$//')
+  [ -n "$normalized" ] || return 1
+  printf '%s' "$normalized"
+}
+
+fill_tags_array() {
+  local tag
+  TAGS=()
+  set -f
+  for tag in $SEARCH_TAGS_RAW; do
+    [ -n "$tag" ] && TAGS+=("$tag")
+  done
+  set +f
+  [ "${#TAGS[@]}" -gt 0 ]
+}
+
+ask_instance_url() {
+  local value
+  while true; do
+    value=$(ask_line "Misskey instance URL (e.g. https://misskey.io): " 0) || return 1
+    case "$value" in
+      http://*|https://*)
+        INSTANCE_URL="$value"
+        return 0
+        ;;
+    esac
+    printf 'URL must start with http:// or https://.\n' >&3
+  done
+}
+
+ask_token() {
+  local value
+  while true; do
+    value=$(read_masked_value "Misskey bot API token: " 0) || return 1
+    if [ -n "$value" ]; then
+      TOKEN_VALUE="$value"
+      return 0
+    fi
+    printf 'A token is required.\n' >&3
+  done
+}
+
+ask_provider() {
+  local raw normalized default_label
+  while true; do
+    if [ -n "${PROVIDER:-}" ]; then
+      default_label="current: $PROVIDER"
+    else
+      default_label="1"
+    fi
+    raw=$(ask_line "Booru provider [1] gelbooru [2] danbooru [3] safebooru ($default_label): " 1) || return 1
+    if [ -z "$raw" ]; then
+      raw=${PROVIDER:-gelbooru}
+    fi
+    if normalized=$(normalize_provider "$raw"); then
+      PROVIDER="$normalized"
+      return 0
+    fi
+    printf 'Provider must be gelbooru, danbooru, or safebooru.\n' >&3
+  done
+}
+
+ask_gelbooru_credentials() {
+  local api_key user_id
+  while true; do
+    api_key=$(read_masked_value "Gelbooru API key: " 0) || return 1
+    if [ -z "$api_key" ]; then
+      printf 'Gelbooru API key is required.\n' >&3
+      continue
+    fi
+    user_id=$(ask_line "Gelbooru user ID: " 0) || return 1
+    if [ -z "$user_id" ]; then
+      printf 'Gelbooru user ID is required.\n' >&3
+      continue
+    fi
+    GELBOORU_API_KEY="$api_key"
+    GELBOORU_USER_ID="$user_id"
+    return 0
+  done
+}
+
+ask_danbooru_credentials() {
+  local username api_key
+  while true; do
+    username=$(ask_line "Danbooru username (leave blank for anonymous): " 1) || return 1
+    api_key=$(read_masked_value "Danbooru API key (leave blank for anonymous): " 0) || return 1
+    if [ -z "$username" ] && [ -z "$api_key" ]; then
+      DANBOORU_USERNAME=""
+      DANBOORU_API_KEY=""
+      return 0
+    fi
+    if [ -n "$username" ] && [ -n "$api_key" ]; then
+      DANBOORU_USERNAME="$username"
+      DANBOORU_API_KEY="$api_key"
+      return 0
+    fi
+    printf 'Set both username and API key, or leave both blank for anonymous access.\n' >&3
+  done
+}
+
+ask_provider_credentials() {
+  if [ "$PROVIDER" = "gelbooru" ]; then
+    DANBOORU_USERNAME=""
+    DANBOORU_API_KEY=""
+    ask_gelbooru_credentials
+  elif [ "$PROVIDER" = "danbooru" ]; then
+    GELBOORU_API_KEY=""
+    GELBOORU_USER_ID=""
+    ask_danbooru_credentials
   else
-    printf '%s: ' "$label" >&3
-    IFS= read -r value <&3 || die "Could not read $label."
+    GELBOORU_API_KEY=""
+    GELBOORU_USER_ID=""
+    DANBOORU_USERNAME=""
+    DANBOORU_API_KEY=""
+    return 0
   fi
-  [ -n "$value" ] || die "$label is required."
+}
+
+ask_search_tags() {
+  local raw normalized
+  while true; do
+    raw=$(ask_line "Search tags (space or comma separated): " 0) || return 1
+    if normalized=$(normalize_search_tags "$raw"); then
+      SEARCH_TAGS_RAW="$normalized"
+      return 0
+    fi
+    printf 'Enter at least one search tag.\n' >&3
+  done
+}
+
+display_secret() {
+  local value="$1" show="${2:-0}" stars
+  if [ -z "$value" ]; then
+    printf '(not set)'
+  elif [ "$show" = "1" ]; then
+    printf '%s' "$value"
+  else
+    stars=$(printf '%*s' "${#value}" '' | tr ' ' '*')
+    printf '%s' "$stars"
+  fi
+}
+
+print_review() {
+  local show_secrets="$1" toggle
+  printf '\nReview MoeKey configuration\n\n'
+  printf '  1. Misskey URL       %s\n' "$INSTANCE_URL"
+  printf '  2. Misskey token     %s\n' "$(display_secret "$TOKEN_VALUE" "$show_secrets")"
+  printf '  3. Provider          %s\n' "$PROVIDER"
+  case "$PROVIDER" in
+    gelbooru)
+      printf '  4. Gelbooru creds    API key %s, user ID %s\n' \
+        "$(display_secret "$GELBOORU_API_KEY" "$show_secrets")" "$GELBOORU_USER_ID"
+      ;;
+    danbooru)
+      if [ -z "$DANBOORU_USERNAME" ] && [ -z "$DANBOORU_API_KEY" ]; then
+        printf '  4. Danbooru creds    (anonymous)\n'
+      else
+        printf '  4. Danbooru creds    user %s, API key %s\n' \
+          "$DANBOORU_USERNAME" "$(display_secret "$DANBOORU_API_KEY" "$show_secrets")"
+      fi
+      ;;
+    *)
+      printf '  4. Provider creds    (not required)\n'
+      ;;
+  esac
+  printf '  5. Search tags       %s\n' "$SEARCH_TAGS_RAW"
+  if [ "$show_secrets" = "1" ]; then
+    toggle="hide"
+  else
+    toggle="show"
+  fi
+  printf '\n  [1-5] Edit a value | [s] %s secrets | [y] Install | [q] Cancel\n' "$toggle"
+}
+
+review_and_edit() {
+  local show_secrets=0 choice old_provider
+  while true; do
+    print_review "$show_secrets"
+    printf 'Choice: ' >&3
+    IFS= read -r choice <&3 || return 1
+    case "$choice" in
+      1) ask_instance_url || return 1 ;;
+      2) ask_token || return 1 ;;
+      3)
+        old_provider="$PROVIDER"
+        ask_provider || return 1
+        if [ "$PROVIDER" != "$old_provider" ]; then
+          GELBOORU_API_KEY=""
+          GELBOORU_USER_ID=""
+          DANBOORU_USERNAME=""
+          DANBOORU_API_KEY=""
+          ask_provider_credentials || return 1
+        fi
+        ;;
+      4) ask_provider_credentials || return 1 ;;
+      5) ask_search_tags || return 1 ;;
+      s|S) show_secrets=$((1 - show_secrets)) ;;
+      y|Y|yes|YES) return 0 ;;
+      q|Q|quit|QUIT) return 2 ;;
+      *) printf 'Choose 1-5, s, y, or q.\n' >&3 ;;
+    esac
+  done
+}
+
+require_env_value() {
+  local var="$1" value
+  value=$(printenv "$var" 2>/dev/null || true)
+  [ -n "$value" ] || die "Missing $var. Set $var for a noninteractive install."
   printf '%s' "$value"
 }
 
-prompt_optional() {
-  local var="$1" label="$2" secret="${3:-0}" value
-  value=$(printenv "$var" 2>/dev/null || true)
-  if [ -n "$value" ]; then
-    printf '%s' "$value"
-    return
-  fi
-  if [ "${HAVE_TTY:-0}" != "1" ]; then
-    return
-  fi
-  if [ "$secret" = "1" ]; then
-    printf '%s (leave blank to skip): ' "$label" >&3
-    IFS= read -r -s value <&3 || value=""
-    printf '\n' >&3
+collect_noninteractive_settings() {
+  INSTANCE_URL=$(require_env_value MOEKEY_INSTANCE_URL)
+  case "$INSTANCE_URL" in
+    http://*|https://*) ;;
+    *) die "misskey.instance_url must start with http:// or https://." ;;
+  esac
+  TOKEN_VALUE=$(require_env_value MOEKEY_TOKEN)
+
+  PROVIDER=$(printenv MOEKEY_PROVIDER 2>/dev/null || true)
+  PROVIDER=$(normalize_provider "${PROVIDER:-gelbooru}") ||
+    die "MOEKEY_PROVIDER must be gelbooru, danbooru, or safebooru."
+
+  GELBOORU_API_KEY=$(printenv MOEKEY_GELBOORU_API_KEY 2>/dev/null || true)
+  GELBOORU_USER_ID=$(printenv MOEKEY_GELBOORU_USER_ID 2>/dev/null || true)
+  DANBOORU_USERNAME=$(printenv MOEKEY_DANBOORU_USERNAME 2>/dev/null || true)
+  DANBOORU_API_KEY=$(printenv MOEKEY_DANBOORU_API_KEY 2>/dev/null || true)
+  if [ "$PROVIDER" = "gelbooru" ]; then
+    [ -n "$GELBOORU_API_KEY" ] || die "Missing MOEKEY_GELBOORU_API_KEY."
+    [ -n "$GELBOORU_USER_ID" ] || die "Missing MOEKEY_GELBOORU_USER_ID."
+    DANBOORU_USERNAME=""
+    DANBOORU_API_KEY=""
+  elif [ "$PROVIDER" = "danbooru" ]; then
+    if { [ -n "$DANBOORU_USERNAME" ] && [ -z "$DANBOORU_API_KEY" ]; } ||
+      { [ -z "$DANBOORU_USERNAME" ] && [ -n "$DANBOORU_API_KEY" ]; }; then
+      die "Set both MOEKEY_DANBOORU_USERNAME and MOEKEY_DANBOORU_API_KEY, or leave both empty."
+    fi
+    GELBOORU_API_KEY=""
+    GELBOORU_USER_ID=""
   else
-    printf '%s (leave blank to skip): ' "$label" >&3
-    IFS= read -r value <&3 || value=""
+    GELBOORU_API_KEY=""
+    GELBOORU_USER_ID=""
+    DANBOORU_USERNAME=""
+    DANBOORU_API_KEY=""
   fi
-  printf '%s' "$value"
+
+  local raw
+  raw=$(require_env_value MOEKEY_SEARCH_TAGS)
+  SEARCH_TAGS_RAW=$(normalize_search_tags "$raw") ||
+    die "At least one search tag is required."
+  fill_tags_array || die "At least one search tag is required."
+}
+
+collect_interactive_settings() {
+  INSTANCE_URL=$(printenv MOEKEY_INSTANCE_URL 2>/dev/null || true)
+  if [ -n "$INSTANCE_URL" ]; then
+    case "$INSTANCE_URL" in
+      http://*|https://*) ;;
+      *) die "MOEKEY_INSTANCE_URL must start with http:// or https://." ;;
+    esac
+  else
+    ask_instance_url || return 1
+  fi
+
+  TOKEN_VALUE=$(printenv MOEKEY_TOKEN 2>/dev/null || true)
+  [ -n "$TOKEN_VALUE" ] || ask_token || return 1
+
+  local env_provider
+  env_provider=$(printenv MOEKEY_PROVIDER 2>/dev/null || true)
+  if [ -n "$env_provider" ]; then
+    PROVIDER=$(normalize_provider "$env_provider") ||
+      die "MOEKEY_PROVIDER must be gelbooru, danbooru, or safebooru."
+  else
+    PROVIDER=""
+    ask_provider || return 1
+  fi
+
+  GELBOORU_API_KEY=$(printenv MOEKEY_GELBOORU_API_KEY 2>/dev/null || true)
+  GELBOORU_USER_ID=$(printenv MOEKEY_GELBOORU_USER_ID 2>/dev/null || true)
+  DANBOORU_USERNAME=$(printenv MOEKEY_DANBOORU_USERNAME 2>/dev/null || true)
+  DANBOORU_API_KEY=$(printenv MOEKEY_DANBOORU_API_KEY 2>/dev/null || true)
+  if [ "$PROVIDER" = "gelbooru" ]; then
+    if [ -z "$GELBOORU_API_KEY" ] || [ -z "$GELBOORU_USER_ID" ]; then
+      ask_provider_credentials || return 1
+    else
+      DANBOORU_USERNAME=""
+      DANBOORU_API_KEY=""
+    fi
+  elif [ "$PROVIDER" = "danbooru" ]; then
+    if { [ -n "$DANBOORU_USERNAME" ] && [ -n "$DANBOORU_API_KEY" ]; } ||
+      { [ -z "$DANBOORU_USERNAME" ] && [ -z "$DANBOORU_API_KEY" ]; }; then
+      GELBOORU_API_KEY=""
+      GELBOORU_USER_ID=""
+      if [ -z "$DANBOORU_USERNAME" ] && [ -z "$DANBOORU_API_KEY" ]; then
+        ask_danbooru_credentials || return 1
+      fi
+    else
+      ask_provider_credentials || return 1
+    fi
+  else
+    GELBOORU_API_KEY=""
+    GELBOORU_USER_ID=""
+    DANBOORU_USERNAME=""
+    DANBOORU_API_KEY=""
+  fi
+
+  local raw
+  raw=$(printenv MOEKEY_SEARCH_TAGS 2>/dev/null || true)
+  if [ -n "$raw" ]; then
+    SEARCH_TAGS_RAW=$(normalize_search_tags "$raw") ||
+      die "At least one search tag is required."
+  else
+    ask_search_tags || return 1
+  fi
+
+  local review_rc=0
+  review_and_edit || review_rc=$?
+  if [ "$review_rc" -eq 0 ]; then
+    fill_tags_array || die "At least one search tag is required."
+  elif [ "$review_rc" -eq 2 ]; then
+    SETTINGS_CANCELLED=1
+    return 0
+  else
+    die "Installation input ended unexpectedly."
+  fi
 }
 
 collect_settings() {
@@ -283,51 +646,12 @@ collect_settings() {
   if { exec 3<>/dev/tty; } 2>/dev/null; then
     HAVE_TTY=1
   fi
-
-  INSTANCE_URL=$(prompt_required MOEKEY_INSTANCE_URL "Misskey instance URL (e.g. https://misskey.io)" 0)
-  TOKEN_VALUE=$(prompt_required MOEKEY_TOKEN "Misskey bot API token" 1)
-
-  PROVIDER=$(printenv MOEKEY_PROVIDER 2>/dev/null || true)
-  if [ -z "$PROVIDER" ] && [ "$HAVE_TTY" = "1" ]; then
-    printf 'Booru provider [gelbooru/danbooru/safebooru] (gelbooru): ' >&3
-    IFS= read -r PROVIDER <&3 || PROVIDER=""
+  SETTINGS_CANCELLED=0
+  if [ "$HAVE_TTY" = "1" ]; then
+    collect_interactive_settings
+  else
+    collect_noninteractive_settings
   fi
-  PROVIDER=$(printf '%s' "${PROVIDER:-gelbooru}" | tr 'A-Z' 'a-z')
-  case "$PROVIDER" in
-    gelbooru|danbooru|safebooru) ;;
-    *) die "Provider must be gelbooru, danbooru, or safebooru." ;;
-  esac
-
-  GELBOORU_API_KEY=""
-  GELBOORU_USER_ID=""
-  DANBOORU_USERNAME=""
-  DANBOORU_API_KEY=""
-  if [ "$PROVIDER" = "gelbooru" ]; then
-    GELBOORU_API_KEY=$(prompt_required MOEKEY_GELBOORU_API_KEY "Gelbooru API key" 1)
-    GELBOORU_USER_ID=$(prompt_required MOEKEY_GELBOORU_USER_ID "Gelbooru user ID" 0)
-  elif [ "$PROVIDER" = "danbooru" ]; then
-    DANBOORU_USERNAME=$(printenv MOEKEY_DANBOORU_USERNAME 2>/dev/null || true)
-    DANBOORU_API_KEY=$(printenv MOEKEY_DANBOORU_API_KEY 2>/dev/null || true)
-    if [ -z "$DANBOORU_USERNAME" ] && [ -z "$DANBOORU_API_KEY" ] && [ "$HAVE_TTY" = "1" ]; then
-      DANBOORU_USERNAME=$(prompt_optional MOEKEY_DANBOORU_USERNAME "Danbooru username" 0)
-      DANBOORU_API_KEY=$(prompt_optional MOEKEY_DANBOORU_API_KEY "Danbooru API key" 1)
-    fi
-    if { [ -n "$DANBOORU_USERNAME" ] && [ -z "$DANBOORU_API_KEY" ]; } ||
-      { [ -z "$DANBOORU_USERNAME" ] && [ -n "$DANBOORU_API_KEY" ]; }; then
-      die "Set both MOEKEY_DANBOORU_USERNAME and MOEKEY_DANBOORU_API_KEY, or leave both empty."
-    fi
-  fi
-
-  local tags_raw tags_norm tag
-  tags_raw=$(prompt_required MOEKEY_SEARCH_TAGS "Search tags (space or comma separated)" 0)
-  tags_norm=$(printf '%s' "$tags_raw" | tr ',' ' ')
-  TAGS=()
-  set -f
-  for tag in $tags_norm; do
-    [ -n "$tag" ] && TAGS+=("$tag")
-  done
-  set +f
-  [ "${#TAGS[@]}" -gt 0 ] || die "At least one search tag is required."
 }
 
 compose_for_dir() {
@@ -439,6 +763,10 @@ install_bot() {
   fi
 
   collect_settings
+  if [ "${SETTINGS_CANCELLED:-0}" = "1" ]; then
+    printf 'Installation cancelled. No files were changed.\n'
+    return 0
+  fi
 
   local image="$DEFAULT_IMAGE"
   case "$image" in

@@ -11,8 +11,10 @@ curl -fsSL https://raw.githubusercontent.com/nihil-vt/MoeKey/main/install.sh | b
 ```
 
 The installer asks for your Misskey details, booru provider credentials, and
-search tags, then writes a private configuration directory under
-`~/.moekey/<name>`, validates the settings, pulls the published image, and
+search tags using a reviewable wizard: secrets are shown as `*` while typing,
+and before anything is written you can reveal/hide secrets or edit any answer
+without restarting. Once confirmed, it writes a private configuration directory
+under `~/.moekey/<name>`, validates the settings, pulls or builds the image, and
 starts the bot.
 
 If an existing MoeKey bot is detected, the installer **does not overwrite or
