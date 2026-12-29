@@ -31,7 +31,12 @@ builds multi-arch images (`linux/amd64`, `linux/arm64`) and pushes them to
    - `X.Y.Z`
    - `X.Y`
    - `latest`
+   Make sure the `moekey` GHCR package visibility is **Public** so the
+   one-command installer can pull it without credentials.
 7. Create a GitHub Release from the tag using the matching changelog section.
+8. Smoke-test the installer on a clean machine with no existing bot, then run it
+   again to confirm it detects the existing bot and does not overwrite or
+   restart anything.
 
 ## Repository settings after first publish
 

@@ -5,6 +5,19 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- One-command installer (`install.sh`) plus `moekey` manager CLI for new and
+  existing Docker bots, including discovery, status, logs, start/stop/restart,
+  safe updates, and multi-instance installs without overwriting existing files.
+- Optional `posting.prioritize_character_hashtags` to include all character
+  tags first as Misskey hashtags.
+
+### Fixed
+
+- CI gitleaks installation now downloads the archive under the filename expected
+  by the published checksum file.
+
 ## [0.1.0] - 2026-12-24
 
 ### Added

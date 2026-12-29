@@ -4,7 +4,49 @@ MoeKey is a small bot that fetches images from a booru (Gelbooru, Danbooru, or
 Safebooru) and posts them to a Misskey account, reusing uploaded drive files
 when reposting.
 
-## Quick start (Docker Compose)
+## Install with one command
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nihil-vt/MoeKey/main/install.sh | bash
+```
+
+The installer asks for your Misskey details, booru provider credentials, and
+search tags, then writes a private configuration directory under
+`~/.moekey/<name>`, validates the settings, pulls the published image, and
+starts the bot.
+
+If an existing MoeKey bot is detected, the installer **does not overwrite or
+restart it**. It lists what it found and shows the management commands instead.
+To add a separate bot alongside existing ones:
+
+```bash
+moekey install --name second-bot
+```
+
+### Managing bots
+
+The bootstrap installs a small `moekey` command in `~/.local/bin`:
+
+```bash
+moekey list                 # Show discovered bots and config paths
+moekey status [name]        # Container state and health
+moekey logs -f [name]       # Follow logs
+moekey start [name]
+moekey stop [name]          # Stops only; removes nothing
+moekey restart [name]
+moekey update [name]        # Managed installs: pull + validate before restarting
+moekey edit [name]          # Open settings in $EDITOR
+```
+
+If only one bot exists, `[name]` is optional. Existing manually installed
+Compose bots are also listed and can be started, stopped, restarted, and viewed
+without changing their files, configuration, or volumes. Automatic `update` is
+limited to bots created by `moekey install`.
+
+The GHCR image must be public for unauthenticated installs. If it is private,
+run `docker login ghcr.io` before installing.
+
+## Manual install (Docker Compose)
 
 ```bash
 $EDITOR settings.yml

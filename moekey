@@ -1,0 +1,662 @@
+#!/usr/bin/env bash
+# MoeKey installer and bot manager.
+set -euo pipefail
+
+MOEKEY_HOME="${MOEKEY_HOME:-$HOME/.moekey}"
+DEFAULT_IMAGE="${MOEKEY_IMAGE:-ghcr.io/nihil-vt/moekey:latest}"
+DEFAULT_CONTAINER="misskey-booru-bot"
+
+T_KIND=""
+T_NAME=""
+T_ID=""
+T_CONTAINER=""
+T_STATUS=""
+T_IMAGE=""
+T_INSTALL_DIR=""
+T_WORKDIR=""
+
+die() {
+  printf 'Error: %s\n' "$*" >&2
+  exit 1
+}
+
+usage() {
+  cat <<'EOF'
+Usage: moekey <command> [options]
+
+Commands:
+  install [--name NAME]  Install a new bot, or report existing bots without changing them
+  list                   List discovered MoeKey bots (alias: ls)
+  status [NAME]          Show bot container state and health
+  logs [-f] [NAME]       Show recent logs; -f follows them
+  start [NAME]           Start a stopped bot
+  stop [NAME]            Stop a bot without removing anything
+  restart [NAME]         Restart a bot
+  update [NAME]          Pull and validate a new image for an installer-managed bot
+  edit [NAME]            Open a bot's settings file in $EDITOR
+
+If only one bot exists, NAME may be omitted. Existing bots are never overwritten.
+EOF
+}
+
+require_docker() {
+  command -v docker >/dev/null 2>&1 ||
+    die "Docker is required. Install Docker and retry: https://docs.docker.com/engine/install/"
+}
+
+require_compose() {
+  require_docker
+  docker compose version >/dev/null 2>&1 ||
+    die "Docker Compose v2 ('docker compose') is required."
+}
+
+validate_instance_name() {
+  case "$1" in
+    ""|*[!a-z0-9_-]*|[!a-z0-9]*)
+      die "Instance name must start with a lowercase letter or digit and contain only lowercase letters, digits, '_' and '-'."
+      ;;
+  esac
+  if [ "${#1}" -gt 40 ]; then
+    die "Instance name must be 40 characters or fewer."
+  fi
+}
+
+yaml_quote() {
+  local value="$1"
+  case "$value" in
+    *$'\n'*|*$'\r'*) die "Configuration values must be single-line text." ;;
+  esac
+  local escaped
+  escaped=$(printf '%s' "$value" | sed "s/'/''/g")
+  printf "'%s'" "$escaped"
+}
+
+# Print one pipe-delimited record per MoeKey container:
+# kind|name|id|container_name|status|image|managed|instance|install_dir|workdir
+discover_containers() {
+  local ids id info name status image managed instance install_dir service workdir
+  ids=$(docker ps -a --format '{{.ID}}' 2>/dev/null) || return 0
+  [ -n "$ids" ] || return 0
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    info=$(docker inspect --format \
+      '{{.Name}}|{{.State.Status}}|{{.Config.Image}}|{{index .Config.Labels "com.moekey.managed"}}|{{index .Config.Labels "com.moekey.instance"}}|{{index .Config.Labels "com.moekey.install_dir"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}' \
+      "$id" 2>/dev/null) || continue
+    info=${info#/}
+    IFS='|' read -r name status image managed instance install_dir service workdir <<<"$info"
+    [ "$managed" = "<no value>" ] && managed=""
+    [ "$instance" = "<no value>" ] && instance=""
+    [ "$install_dir" = "<no value>" ] && install_dir=""
+    [ "$service" = "<no value>" ] && service=""
+    [ "$workdir" = "<no value>" ] && workdir=""
+
+    local is_moekey=0
+    if [ "$managed" = "true" ] || [ "$name" = "$DEFAULT_CONTAINER" ] ||
+      [ "$service" = "$DEFAULT_CONTAINER" ]; then
+      is_moekey=1
+    else
+      case "$image" in
+        ghcr.io/nihil-vt/moekey*|misskey-booru-bot*|moekey*) is_moekey=1 ;;
+      esac
+    fi
+    [ "$is_moekey" = "1" ] || continue
+
+    if [ "$managed" = "true" ]; then
+      instance=${instance:-$name}
+      printf 'managed|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
+        "$instance" "$id" "$name" "$status" "$image" "$managed" "$instance" "$install_dir" "$workdir"
+    else
+      printf 'unmanaged|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
+        "$name" "$id" "$name" "$status" "$image" "$managed" "$instance" "$install_dir" "$workdir"
+    fi
+  done <<<"$ids"
+}
+
+discover_instance_dirs() {
+  [ -d "$MOEKEY_HOME" ] || return 0
+  local dir base
+  for dir in "$MOEKEY_HOME"/*; do
+    [ -d "$dir" ] || continue
+    base=$(basename "$dir")
+    case "$base" in
+      ""|*[!A-Za-z0-9_-]*|[!A-Za-z0-9]*) continue ;;
+    esac
+    if [ -f "$dir/docker-compose.yml" ] || [ -f "$dir/config/settings.yml" ]; then
+      printf '%s\n' "$base"
+    fi
+  done
+}
+
+all_records() {
+  local containers seen_instances dir base image
+  containers=$(discover_containers)
+  [ -n "$containers" ] && printf '%s\n' "$containers"
+
+  seen_instances=" "
+  while IFS='|' read -r kind name _ _ _ _ _ instance _ _; do
+    [ -n "$kind" ] || continue
+    if [ "$kind" = "managed" ]; then
+      seen_instances="$seen_instances$instance "
+    fi
+  done <<<"$containers"
+
+  while IFS= read -r base; do
+    [ -n "$base" ] || continue
+    case "$seen_instances" in
+      *" $base "*) continue ;;
+    esac
+    dir="$MOEKEY_HOME/$base"
+    image="$(cat "$dir/image" 2>/dev/null || true)"
+    printf 'managed|%s||moekey-%s|not-created|%s|true|%s|%s|%s\n' \
+      "$base" "$base" "$image" "$base" "$dir" "$dir"
+  done <<<"$(discover_instance_dirs)"
+}
+
+config_path_for() {
+  local kind="$1" install_dir="$2" workdir="$3"
+  if [ "$kind" = "managed" ]; then
+    [ -n "$install_dir" ] && printf '%s/config/settings.yml' "$install_dir" || printf '(unknown)'
+  else
+    [ -n "$workdir" ] && printf '%s/settings.yml' "$workdir" || printf '(external)'
+  fi
+}
+
+print_records() {
+  local records="$1"
+  local kind name id cname status image managed instance install_dir workdir config
+  printf '%-24s %-10s %-14s %s\n' "NAME" "KIND" "STATE" "CONFIG"
+  while IFS='|' read -r kind name id cname status image managed instance install_dir workdir; do
+    [ -n "$kind" ] || continue
+    config=$(config_path_for "$kind" "$install_dir" "$workdir")
+    printf '%-24s %-10s %-14s %s\n' "$name" "$kind" "$status" "$config"
+  done <<<"$records"
+}
+
+select_target() {
+  local selector="${1:-}"
+  local records kind name id cname status image managed instance install_dir workdir
+  records=$(all_records)
+  local matches=0
+  local match_kind="" match_name="" match_id="" match_cname="" match_status=""
+  local match_image="" match_install="" match_workdir=""
+  local total=0
+
+  while IFS='|' read -r kind name id cname status image managed instance install_dir workdir; do
+    [ -n "$kind" ] || continue
+    total=$((total + 1))
+    if [ -n "$selector" ]; then
+      [ "$name" = "$selector" ] || continue
+    fi
+    matches=$((matches + 1))
+    match_kind="$kind"
+    match_name="$name"
+    match_id="$id"
+    match_cname="$cname"
+    match_status="$status"
+    match_image="$image"
+    match_install="$install_dir"
+    match_workdir="$workdir"
+  done <<<"$records"
+
+  if [ "$matches" -eq 0 ]; then
+    if [ -z "$selector" ] && [ "$total" -eq 0 ]; then
+      die "No MoeKey bots found."
+    fi
+    if [ -z "$selector" ]; then
+      die "Multiple MoeKey bots found; specify a name."
+    fi
+    die "No MoeKey bot named '$selector' was found. Run 'moekey list'."
+  fi
+  if [ -z "$selector" ] && [ "$total" -gt 1 ]; then
+    die "Multiple MoeKey bots found; specify a name."
+  fi
+  if [ "$matches" -gt 1 ]; then
+    die "Multiple bots match '$selector'; refusing to guess."
+  fi
+
+  T_KIND="$match_kind"
+  T_NAME="$match_name"
+  T_ID="$match_id"
+  T_CONTAINER="$match_cname"
+  T_STATUS="$match_status"
+  T_IMAGE="$match_image"
+  T_INSTALL_DIR="$match_install"
+  T_WORKDIR="$match_workdir"
+}
+
+validate_existing_config() {
+  local image="$1" config_dir="$2" config_file="$3"
+  [ -f "$config_file" ] || die "Settings file not found: $config_file"
+  docker run --rm --read-only --tmpfs /tmp --cap-drop ALL \
+    --security-opt no-new-privileges:true \
+    --user "$(id -u):$(id -g)" \
+    -v "$config_dir:/config:ro" \
+    "$image" python bot.py --check
+}
+
+prompt_required() {
+  local var="$1" label="$2" secret="${3:-0}" value
+  value=$(printenv "$var" 2>/dev/null || true)
+  if [ -n "$value" ]; then
+    printf '%s' "$value"
+    return
+  fi
+  [ "${HAVE_TTY:-0}" = "1" ] ||
+    die "Missing $var. Set $var for a noninteractive install."
+  if [ "$secret" = "1" ]; then
+    printf '%s: ' "$label" >&3
+    IFS= read -r -s value <&3 || die "Could not read $label."
+    printf '\n' >&3
+  else
+    printf '%s: ' "$label" >&3
+    IFS= read -r value <&3 || die "Could not read $label."
+  fi
+  [ -n "$value" ] || die "$label is required."
+  printf '%s' "$value"
+}
+
+prompt_optional() {
+  local var="$1" label="$2" secret="${3:-0}" value
+  value=$(printenv "$var" 2>/dev/null || true)
+  if [ -n "$value" ]; then
+    printf '%s' "$value"
+    return
+  fi
+  if [ "${HAVE_TTY:-0}" != "1" ]; then
+    return
+  fi
+  if [ "$secret" = "1" ]; then
+    printf '%s (leave blank to skip): ' "$label" >&3
+    IFS= read -r -s value <&3 || value=""
+    printf '\n' >&3
+  else
+    printf '%s (leave blank to skip): ' "$label" >&3
+    IFS= read -r value <&3 || value=""
+  fi
+  printf '%s' "$value"
+}
+
+collect_settings() {
+  HAVE_TTY=0
+  if { exec 3<>/dev/tty; } 2>/dev/null; then
+    HAVE_TTY=1
+  fi
+
+  INSTANCE_URL=$(prompt_required MOEKEY_INSTANCE_URL "Misskey instance URL (e.g. https://misskey.io)" 0)
+  TOKEN_VALUE=$(prompt_required MOEKEY_TOKEN "Misskey bot API token" 1)
+
+  PROVIDER=$(printenv MOEKEY_PROVIDER 2>/dev/null || true)
+  if [ -z "$PROVIDER" ] && [ "$HAVE_TTY" = "1" ]; then
+    printf 'Booru provider [gelbooru/danbooru/safebooru] (gelbooru): ' >&3
+    IFS= read -r PROVIDER <&3 || PROVIDER=""
+  fi
+  PROVIDER=$(printf '%s' "${PROVIDER:-gelbooru}" | tr 'A-Z' 'a-z')
+  case "$PROVIDER" in
+    gelbooru|danbooru|safebooru) ;;
+    *) die "Provider must be gelbooru, danbooru, or safebooru." ;;
+  esac
+
+  GELBOORU_API_KEY=""
+  GELBOORU_USER_ID=""
+  DANBOORU_USERNAME=""
+  DANBOORU_API_KEY=""
+  if [ "$PROVIDER" = "gelbooru" ]; then
+    GELBOORU_API_KEY=$(prompt_required MOEKEY_GELBOORU_API_KEY "Gelbooru API key" 1)
+    GELBOORU_USER_ID=$(prompt_required MOEKEY_GELBOORU_USER_ID "Gelbooru user ID" 0)
+  elif [ "$PROVIDER" = "danbooru" ]; then
+    DANBOORU_USERNAME=$(printenv MOEKEY_DANBOORU_USERNAME 2>/dev/null || true)
+    DANBOORU_API_KEY=$(printenv MOEKEY_DANBOORU_API_KEY 2>/dev/null || true)
+    if [ -z "$DANBOORU_USERNAME" ] && [ -z "$DANBOORU_API_KEY" ] && [ "$HAVE_TTY" = "1" ]; then
+      DANBOORU_USERNAME=$(prompt_optional MOEKEY_DANBOORU_USERNAME "Danbooru username" 0)
+      DANBOORU_API_KEY=$(prompt_optional MOEKEY_DANBOORU_API_KEY "Danbooru API key" 1)
+    fi
+    if { [ -n "$DANBOORU_USERNAME" ] && [ -z "$DANBOORU_API_KEY" ]; } ||
+      { [ -z "$DANBOORU_USERNAME" ] && [ -n "$DANBOORU_API_KEY" ]; }; then
+      die "Set both MOEKEY_DANBOORU_USERNAME and MOEKEY_DANBOORU_API_KEY, or leave both empty."
+    fi
+  fi
+
+  local tags_raw tags_norm tag
+  tags_raw=$(prompt_required MOEKEY_SEARCH_TAGS "Search tags (space or comma separated)" 0)
+  tags_norm=$(printf '%s' "$tags_raw" | tr ',' ' ')
+  TAGS=()
+  set -f
+  for tag in $tags_norm; do
+    [ -n "$tag" ] && TAGS+=("$tag")
+  done
+  set +f
+  [ "${#TAGS[@]}" -gt 0 ] || die "At least one search tag is required."
+}
+
+compose_for_dir() {
+  local dir="$1"
+  shift
+  (cd "$dir" && docker compose -f "$dir/docker-compose.yml" "$@")
+}
+
+install_bot() {
+  local instance_name="default"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --name)
+        [ "$#" -ge 2 ] || die "--name requires a value."
+        instance_name="$2"
+        shift 2
+        ;;
+      --name=*)
+        instance_name="${1#--name=}"
+        shift
+        ;;
+      -h|--help)
+        usage
+        return 0
+        ;;
+      *)
+        die "Unknown install option: $1"
+        ;;
+    esac
+  done
+  validate_instance_name "$instance_name"
+
+  require_compose
+  docker info >/dev/null 2>&1 ||
+    die "Docker is installed but not reachable. Start Docker and retry."
+
+  local existing target_dir
+  existing=$(all_records)
+  target_dir="$MOEKEY_HOME/$instance_name"
+
+  if [ -n "$existing" ]; then
+    local conflict=0
+    local kind name id cname status image managed instance install_dir workdir
+    while IFS='|' read -r kind name id cname status image managed instance install_dir workdir; do
+      [ -n "$kind" ] || continue
+      if [ "$name" = "$instance_name" ]; then
+        conflict=1
+      fi
+    done <<<"$existing"
+    if [ -e "$target_dir" ]; then
+      conflict=1
+    fi
+    if [ "$conflict" = "1" ] || [ "$instance_name" = "default" ]; then
+      printf 'Existing MoeKey installation(s) detected. Nothing will be overwritten.\n\n'
+      print_records "$existing"
+      printf '\nManage existing bots with:\n'
+      printf '  moekey status\n  moekey logs -f\n  moekey restart\n  moekey update\n'
+      printf '\nTo add a separate bot, choose a new name:\n'
+      printf '  moekey install --name <new-name>\n'
+      return 0
+    fi
+    printf 'Existing bots are untouched. Adding separate instance "%s".\n\n' "$instance_name"
+  fi
+
+  if [ -e "$target_dir" ]; then
+    die "Install directory already exists and will not be overwritten: $target_dir"
+  fi
+
+  collect_settings
+
+  local image="$DEFAULT_IMAGE"
+  case "$image" in
+    *[!A-Za-z0-9._/:@-]*) die "MOEKEY_IMAGE contains unsupported characters." ;;
+  esac
+
+  local container_name="moekey-$instance_name"
+  local existing_container
+  existing_container=$(docker ps -a --filter "name=^/${container_name}$" --format '{{.ID}}' 2>/dev/null || true)
+  if [ -n "$existing_container" ]; then
+    die "A container named $container_name already exists; choose another --name."
+  fi
+
+  docker pull "$image" ||
+    die "Could not pull $image. Make sure the GHCR package is public or run 'docker login ghcr.io' first."
+
+  local config_dir="$target_dir/config"
+  local data_dir="$target_dir/data"
+  local config_file="$config_dir/settings.yml"
+  local compose_file="$target_dir/docker-compose.yml"
+  INSTALLING=1
+  INSTALL_TARGET_DIR="$target_dir"
+  cleanup_failed_install() {
+    local code=$?
+    if [ "${INSTALLING:-0}" = "1" ] && [ "$code" -ne 0 ] && [ -n "${INSTALL_TARGET_DIR:-}" ]; then
+      rm -rf -- "$INSTALL_TARGET_DIR"
+    fi
+  }
+  trap cleanup_failed_install EXIT
+
+  umask 077
+  mkdir -p "$config_dir" "$data_dir"
+  chmod 700 "$target_dir" "$config_dir" "$data_dir"
+
+  {
+    printf '# Generated by the MoeKey installer. See README.md for all options.\n'
+    printf 'misskey:\n'
+    printf '  instance_url: %s\n' "$(yaml_quote "$INSTANCE_URL")"
+    printf '  token: %s\n\n' "$(yaml_quote "$TOKEN_VALUE")"
+    printf 'booru:\n'
+    printf '  provider: %s\n' "$(yaml_quote "$PROVIDER")"
+    printf '  gelbooru:\n'
+    printf '    api_key: %s\n' "$(yaml_quote "$GELBOORU_API_KEY")"
+    printf '    user_id: %s\n' "$(yaml_quote "$GELBOORU_USER_ID")"
+    printf '  danbooru:\n'
+    printf '    username: %s\n' "$(yaml_quote "$DANBOORU_USERNAME")"
+    printf '    api_key: %s\n' "$(yaml_quote "$DANBOORU_API_KEY")"
+    printf '  searches:\n'
+    printf '    - name: default\n'
+    printf '      tags:\n'
+    local tag
+    for tag in "${TAGS[@]}"; do
+      printf '        - %s\n' "$(yaml_quote "$tag")"
+    done
+    printf '\nposting:\n'
+    printf '  visibility: public\n'
+    printf '  max_hashtags: 10\n'
+    printf '  prioritize_character_hashtags: false\n'
+    printf '\nschedule:\n'
+    printf '  interval_hours: 1\n'
+  } >"$config_file"
+  chmod 600 "$config_file"
+
+  {
+    printf 'name: %s\n\n' "$(yaml_quote "moekey-$instance_name")"
+    printf 'services:\n'
+    printf '  moekey:\n'
+    printf '    image: %s\n' "$(yaml_quote "$image")"
+    printf '    container_name: %s\n' "$(yaml_quote "$container_name")"
+    printf '    restart: unless-stopped\n'
+    printf '    user: %s\n' "$(yaml_quote "$(id -u):$(id -g)")"
+    printf '    read_only: true\n'
+    printf '    tmpfs:\n'
+    printf '      - /tmp\n'
+    printf '    cap_drop:\n'
+    printf '      - ALL\n'
+    printf '    security_opt:\n'
+    printf '      - no-new-privileges:true\n'
+    printf '    labels:\n'
+    printf '      com.moekey.managed: "true"\n'
+    printf '      com.moekey.instance: %s\n' "$(yaml_quote "$instance_name")"
+    printf '      com.moekey.install_dir: %s\n' "$(yaml_quote "$target_dir")"
+    printf '    volumes:\n'
+    printf '      - "./config:/config:ro"\n'
+    printf '      - "./data:/data"\n'
+  } >"$compose_file"
+  chmod 600 "$compose_file"
+  printf '%s\n' "$image" >"$target_dir/image"
+  chmod 600 "$target_dir/image"
+
+  validate_existing_config "$image" "$config_dir" "$config_file" ||
+    die "Generated settings failed validation. No bot was started."
+
+  INSTALLING=0
+  trap - EXIT
+  if ! compose_for_dir "$target_dir" up -d; then
+    compose_for_dir "$target_dir" logs --tail 50 >&2 || true
+    die "The bot container failed to start. Its files were left at $target_dir so you can inspect them."
+  fi
+
+  printf '\nMoeKey bot "%s" is installed and starting.\n' "$instance_name"
+  printf '  Config: %s\n' "$config_file"
+  printf '  Data:   %s\n' "$data_dir"
+  printf '\nUseful commands:\n'
+  printf '  moekey status %s\n' "$instance_name"
+  printf '  moekey logs -f %s\n' "$instance_name"
+  printf '  moekey restart %s\n' "$instance_name"
+  printf '  moekey update %s\n' "$instance_name"
+}
+
+list_bots() {
+  [ "$#" -eq 0 ] || die "list takes no arguments."
+  require_docker
+  local records
+  records=$(all_records)
+  if [ -z "$records" ]; then
+    printf 'No MoeKey bots found.\n'
+    return 0
+  fi
+  print_records "$records"
+}
+
+show_status() {
+  [ "$#" -le 1 ] || die "status accepts at most one name."
+  require_docker
+  select_target "${1:-}"
+  if [ -z "$T_ID" ]; then
+    printf 'Name: %s\nState: not created\nConfig: %s\n' "$T_NAME" "$(config_path_for "$T_KIND" "$T_INSTALL_DIR" "$T_WORKDIR")"
+    return 0
+  fi
+  printf 'Name: %s\n' "$T_NAME"
+  printf 'Container: %s\n' "$T_CONTAINER"
+  printf 'Config: %s\n' "$(config_path_for "$T_KIND" "$T_INSTALL_DIR" "$T_WORKDIR")"
+  docker inspect --format 'State: {{.State.Status}}
+Health: {{if .State.Health}}{{.State.Health.Status}}{{else}}n/a{{end}}
+Image: {{.Config.Image}}
+Started: {{.State.StartedAt}}' "$T_ID"
+}
+
+show_logs() {
+  local follow=0 selector="" arg_count=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -f|--follow) follow=1 ;;
+      -*) die "Unknown logs option: $1" ;;
+      *)
+        arg_count=$((arg_count + 1))
+        [ "$arg_count" -eq 1 ] || die "logs accepts at most one name."
+        selector="$1"
+        ;;
+    esac
+    shift
+  done
+  require_docker
+  select_target "$selector"
+  [ -n "$T_ID" ] || die "Container for '$T_NAME' does not exist yet. Start it with 'moekey start $T_NAME'."
+  if [ "$follow" = "1" ]; then
+    docker logs --tail 200 -f "$T_ID"
+  else
+    docker logs --tail 200 "$T_ID"
+  fi
+}
+
+start_bot() {
+  [ "$#" -le 1 ] || die "start accepts at most one name."
+  require_docker
+  select_target "${1:-}"
+  if [ -n "$T_ID" ]; then
+    docker start "$T_ID" >/dev/null
+    printf 'Started %s.\n' "$T_NAME"
+    return 0
+  fi
+  [ "$T_KIND" = "managed" ] && [ -n "$T_INSTALL_DIR" ] ||
+    die "Container for '$T_NAME' does not exist."
+  require_compose
+  [ -f "$T_INSTALL_DIR/docker-compose.yml" ] ||
+    die "Compose file not found for '$T_NAME'."
+  compose_for_dir "$T_INSTALL_DIR" up -d
+}
+
+stop_bot() {
+  [ "$#" -le 1 ] || die "stop accepts at most one name."
+  require_docker
+  select_target "${1:-}"
+  [ -n "$T_ID" ] || die "Container for '$T_NAME' does not exist."
+  docker stop "$T_ID" >/dev/null
+  printf 'Stopped %s. Nothing was removed.\n' "$T_NAME"
+}
+
+restart_bot() {
+  [ "$#" -le 1 ] || die "restart accepts at most one name."
+  require_docker
+  select_target "${1:-}"
+  [ -n "$T_ID" ] || die "Container for '$T_NAME' does not exist yet. Start it with 'moekey start $T_NAME'."
+  docker restart "$T_ID" >/dev/null
+  printf 'Restarted %s.\n' "$T_NAME"
+}
+
+update_bot() {
+  [ "$#" -le 1 ] || die "update accepts at most one name."
+  require_compose
+  select_target "${1:-}"
+  if [ "$T_KIND" != "managed" ] || [ -z "$T_INSTALL_DIR" ]; then
+    die "Bot '$T_NAME' is not managed by this installer. Update it manually; its files were not changed."
+  fi
+  local dir="$T_INSTALL_DIR"
+  local compose_file="$dir/docker-compose.yml"
+  local config_dir="$dir/config"
+  local config_file="$config_dir/settings.yml"
+  [ -f "$compose_file" ] || die "Compose file not found: $compose_file"
+  [ -f "$config_file" ] || die "Settings file not found: $config_file"
+
+  local image
+  image=$(cat "$dir/image" 2>/dev/null || true)
+  image=${image:-$DEFAULT_IMAGE}
+
+  printf 'Pulling %s...\n' "$image"
+  docker pull "$image" || die "Image pull failed. The existing bot was not changed."
+
+  printf 'Validating existing settings with the new image...\n'
+  validate_existing_config "$image" "$config_dir" "$config_file" ||
+    die "The new image rejected the existing settings. The existing bot was not changed."
+
+  if ! compose_for_dir "$dir" up -d; then
+    compose_for_dir "$dir" logs --tail 50 >&2 || true
+    die "The bot failed to start after updating."
+  fi
+  printf 'Updated %s. Existing settings and state were preserved.\n' "$T_NAME"
+}
+
+edit_bot() {
+  [ "$#" -le 1 ] || die "edit accepts at most one name."
+  require_docker
+  select_target "${1:-}"
+  local config editor
+  config=$(config_path_for "$T_KIND" "$T_INSTALL_DIR" "$T_WORKDIR")
+  [ -f "$config" ] || die "Settings file not found: $config"
+  editor="${EDITOR:-vi}"
+  # Allow common EDITOR values such as "code --wait".
+  # shellcheck disable=SC2086
+  $editor "$config"
+  printf 'Saved %s. MoeKey reloads changed settings automatically.\n' "$config"
+}
+
+main() {
+  local command="${1:-help}"
+  if [ "$#" -gt 0 ]; then
+    shift
+  fi
+  case "$command" in
+    install) install_bot "$@" ;;
+    list|ls) list_bots "$@" ;;
+    status) show_status "$@" ;;
+    logs) show_logs "$@" ;;
+    start) start_bot "$@" ;;
+    stop) stop_bot "$@" ;;
+    restart) restart_bot "$@" ;;
+    update) update_bot "$@" ;;
+    edit) edit_bot "$@" ;;
+    help|-h|--help) usage ;;
+    *) die "Unknown command: $command. Run 'moekey help'." ;;
+  esac
+}
+
+main "$@"
